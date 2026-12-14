@@ -6,7 +6,9 @@
 //
 //   v = a·x + b·y + c      with C4 at 60
 //
-// which is all the firmware needs (the 'O' frame). v is a MIDI note number when
+// which is all the firmware needs (the 'O' frame). A custom layout can put
+// pitches between the EDO's (a chromatic semitone on (0, 2) in 12-EDO plays
+// quarter tones): it is then mapped in the finer EDO its keys play, 24. v is a MIDI note number when
 // it is in 0..127. Beyond that, keys spill onto further channels in banks of
 // 128 — bank 0 on channel 1, then +1 on 2, −1 on 3, +2 on 4 and so on outward —
 // each played by its own synth instance with its own .kbm.
@@ -16,12 +18,15 @@
 
 import { SPN } from "meantonal";
 import {
-  anchorVec, edoOfTuning, hzAt, layoutMatrix, referenceOf, type PitchGenerator,
+  C4_PITCH, edoOfTuning, hzAt, referenceOf, xtGeometry, type PitchGenerator,
 } from "./tuning";
 
 /** How each key's note is worked out in Scala mode. */
 export interface ScalaMap {
-  /** The EDO, as played: 24-EDO plays, and maps, as 12. */
+  /**
+   * The EDO, as played: 24-EDO plays, and maps, as 12; 12-EDO under a layout
+   * that puts pitches halfway between its steps maps as 24.
+   */
   edo: number;
   a: number;
   b: number;
@@ -30,29 +35,39 @@ export interface ScalaMap {
 
 const C4 = SPN.toPitch("C4");
 
-/**
- * Steps of an EDO in a whole tone and a diatonic semitone — the (w, h) basis —
- * for a generator of `fifth` steps: two generators less a period, and three
- * periods less five generators.
- */
-function stepsPerAxis(edo: number, fifth: number): { w: number; h: number } {
-  return { w: 2 * fifth - edo, h: 3 * edo - 5 * fifth };
+function gcd(a: number, b: number): number {
+  a = Math.abs(a);
+  b = Math.abs(b);
+  while (b) [a, b] = [b, a % b];
+  return a;
 }
 
-/** The Scala mapping for a pitch generator, or null when its tuning is not an EDO. */
+/**
+ * The Scala mapping for a pitch generator, or null when its tuning is not an
+ * EDO (or the layout is unusable).
+ *
+ * Xentonal gives each key's pitch as (p, g) over den; in an EDO of `edo` steps
+ * with a generator of `steps`, that is (p·edo + g·steps)/den steps. Where den
+ * does not cancel, the keys play between the EDO's steps, and the mapping is in
+ * an EDO `k` times finer, k the least that makes every key whole.
+ */
 export function scalaMap(g: PitchGenerator): ScalaMap | null {
   const e = edoOfTuning(g.tuning);
-  if (e === null) return null;
-  const edo = e.edo;
-  const s = stepsPerAxis(edo, e.steps);
-  const m = layoutMatrix(g);
-  const anchor = anchorVec(g);
-  return {
-    edo,
-    a: s.w * m.m00 + s.h * m.m10,
-    b: s.w * m.m01 + s.h * m.m11,
-    c: 60 + s.w * (anchor.w - C4.w) + s.h * (anchor.h - C4.h),
+  const geo = e && xtGeometry(g);
+  if (!e || !geo) return null;
+  const den = geo.layout.den;
+  // Steps of the EDO, times den, from C4.
+  const c4 = C4_PITCH.p * e.edo + C4_PITCH.g * e.steps;
+  const at = (x: number, y: number): number | null => {
+    const u = geo.layout.pitch({ x, y });
+    return u === null ? null : u.p * e.edo + u.g * e.steps - den * c4;
   };
+  const o = at(0, 0), ex = at(1, 0), ey = at(0, 1);
+  if (o === null || ex === null || ey === null) return null;
+  const a = ex - o, b = ey - o;
+  const k = den / gcd(gcd(gcd(a, b), o), den);
+  const per = den / k; // every value is a multiple of this
+  return { edo: e.edo * k, a: a / per, b: b / per, c: 60 + o / per };
 }
 
 /** A key's note before it is split into banks: EDO steps from C4, plus 60. */

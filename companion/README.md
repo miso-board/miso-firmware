@@ -61,8 +61,8 @@ EDOs and a list of the rest, offered when the period is 2/1, plus a ruler over
 the whole period and a cents box, all showing and setting the same number), a
 depth with − and + that names the scale it gives ("5L 2s", "12 notes, equal"),
 and concert pitch as a note and a frequency; the **layout**, picked from live icons — 2×2 board tilings drawn in
-the preset's own colour rows — with the interval each direction makes, two
-intervals to type for a custom layout, buttons to turn it in 60° steps, and the
+the preset's own colour rows — with the interval each direction makes, the
+key and step vectors to type for a custom layout, buttons to turn it in 60° steps, and the
 anchor note that places it on the keys;
 and the **colour rows**. Last, because it is used least, comes the keyboard
 itself: every key in its LED colour, labelled by what it sounds (note name, MIDI
@@ -316,10 +316,27 @@ to Xentonal as key vectors K and step vectors V; the rotation turns K.
   two periods east (a major third) and a generator up-right. It is offered only
   on 2/1 with a generator from 4\7 to under 3\5 (`harmonicTableAvailable`); a
   preset already in it keeps playing its pattern elsewhere, with a note.
-- **Custom** is two intervals in periods and generators, east and up-right,
-  each within ±64 and not on one line (`customLayoutError`). Choosing it starts
-  from the layout on the keys (`layoutAsCustom`), and it keeps its intervals in
-  `customLayout` when another layout is chosen.
+- **Custom** is four vectors: two **key vectors** (grid steps, (1, 0) east and
+  (0, 1) down-right) and the **step vector** each plays, in MOS coordinates:
+  so many of the scale's large steps and so many small (`CustomLayout`). Each
+  entry is within ±64, and the key vectors must not be in line, or only one
+  line of keys would sound (`customLayoutError`). The step vectors may be
+  anything, in line or not:
+  - In line, the keys play one line of the scale's pitches (1L and 2L give
+    whole tones only).
+  - Key vectors spanning more than one key put pitches **between** the
+    scale's: Xentonal's `den`, `layoutDen` here. In 12-EDO a chromatic
+    semitone on (0, 2) puts a 50¢ step on (0, 1), so the keys play 24-EDO.
+    Such keys are named with part of a chroma (D½♯4), steps in fractions of
+    one ("1/2L − 1/2s"), and Scala output maps them in the finer EDO
+    (`scalaMap`, now worked out from Xentonal rather than meantonal).
+
+  Step vectors are read at the depth played, as Bosanquet's and
+  Wicki-Hayden's are, so a custom layout follows the depth. Choosing Custom
+  starts from the layout on the keys (`layoutAsCustom`), and it keeps its
+  vectors in `customLayout` when another layout is chosen. One stored as
+  intervals for the east and up-right keys, as custom layouts first were, is
+  read into the scale's steps (`customFromIntervals`).
 
 Bosanquet and Wicki-Hayden therefore follow the depth: in 31-EDO at depth 5
 (7L 5s) Bosanquet's east key is the 3-step semitone, not the whole tone. In
@@ -419,9 +436,9 @@ languages and a wire format:
 | Command | What it proves |
 |---------|----------------|
 | `npm run check` | `svelte-check`: types across the app |
-| `npm run check:tuning` | that Xentonal says what meantonal, an independent speller, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation (every period at every depth to 8 laid out and sent, the scale each depth names, old presets' tunings read in), the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping, Scala files, layouts across tunings and depths (which step each key plays, Wicki-Hayden's tie, names agreeing with sounds, custom layouts), note names (every key in the diatonic as meantonal spells it, every name in eight scales reading back to its pitch, one pitch named in several scales, concert pitch named in any scale), colours in any scale (rows as chroma levels either way the chain runs, piano runs, wrapping in rows of any size, landmarks on any letter) and the naming depth (the diatonic found at any depth played, pentatonic and chromatic keys spelled as meantonal spells them, depths asked for, and colours and frames unchanged by any of it) and presets (format 2 read back exactly, format 1's names, tunings and landmarks converted). 24,018 assertions |
-| `npm run check:firmware` | compiles `../Core/Src/xtmap.c` and `xentonal.h` **untouched** into a host program, feeds it the app's own `X` and `Y` frames — every offered EDO and historical meantones, meantone at other depths, and tunings on 3/1, 5/1, 8/1, 1\2 and 1\7 of the octave; three layouts and three custom ones, six rotations, three anchors and concert pitches, two bend ranges, ten colour schemes with landmarks on letters up to the mask's 32nd — and requires every key to agree **bit for bit**: the float32 cents, the note, the bend and the colour. 4,995,000 keys of pitch and 8,982,120 of colour, plus the board's built-in defaults byte for byte against the app's default preset |
-| `npm run check:scala` | extracts `mapped_for_xy` and its helpers **verbatim** from `../Core/Src/main.c`, compiles them with clang, and checks every key of a four-board grid gets the channel and note the app expects over EDOs 7 to 72, three layouts, six rotations and two anchors — 40,176 keys — plus four validation cases |
+| `npm run check:tuning` | that Xentonal says what meantonal, an independent speller, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation (every period at every depth to 8 laid out and sent, the scale each depth names, old presets' tunings read in), the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping, Scala files, layouts across tunings and depths (which step each key plays, Wicki-Hayden's tie, names agreeing with sounds, custom layouts, including finer and smaller lattices), note names (every key in the diatonic as meantonal spells it, every name in eight scales reading back to its pitch, one pitch named in several scales, concert pitch named in any scale), colours in any scale (rows as chroma levels either way the chain runs, piano runs, wrapping in rows of any size, landmarks on any letter) and the naming depth (the diatonic found at any depth played, pentatonic and chromatic keys spelled as meantonal spells them, depths asked for, and colours and frames unchanged by any of it) and presets (format 2 read back exactly, format 1's names, tunings and landmarks converted, custom layouts stored as intervals read as vectors). 24,026 assertions |
+| `npm run check:firmware` | compiles `../Core/Src/xtmap.c` and `xentonal.h` **untouched** into a host program, feeds it the app's own `X` and `Y` frames — every offered EDO and historical meantones, meantone at other depths, and tunings on 3/1, 5/1, 8/1, 1\2 and 1\7 of the octave; three layouts and four custom ones (one playing pitches between the scale's, one with its step vectors in line), six rotations, three anchors and concert pitches, two bend ranges, ten colour schemes with landmarks on letters up to the mask's 32nd — and requires every key to agree **bit for bit**: the float32 cents, the note, the bend and the colour. 5,827,500 keys of pitch and 10,479,140 of colour, plus the board's built-in defaults byte for byte against the app's default preset |
+| `npm run check:scala` | extracts `mapped_for_xy` and its helpers **verbatim** from `../Core/Src/main.c`, compiles them with clang, and checks every key of a four-board grid gets the channel and note the app expects over EDOs 7 to 72, three layouts and a custom one that plays pitches between the EDO's, six rotations and two anchors — 53,568 keys — plus four validation cases |
 
 The 12-TET case is the one to keep: at a 700¢ fifth a wrong coefficient would not
 collapse to equal temperament, a wrong anchor would disagree with meantonal's own

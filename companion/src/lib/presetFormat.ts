@@ -12,6 +12,8 @@ import {
   normaliseTuning,
   pitchOfName,
   pitchOk,
+  customFromIntervals,
+  type CustomLayout,
   type PG,
   type PitchMap,
   type Tuning,
@@ -151,6 +153,26 @@ function notePitch(raw: any, format: Format, tuning: Tuning, fallback: PG): PG {
   return u ? { p: u.p, g: u.g } : fallback;
 }
 
+/**
+ * A stored custom layout: two key vectors and the step vectors they play.
+ * Only coerced here; `customLayoutError` judges it, and the layout panel says
+ * why. One stored as intervals for the east and up-right keys, as custom
+ * layouts were at first, is put in the steps of the tuning's scale.
+ */
+function readCustomLayout(raw: any, tuning: Tuning): CustomLayout | null {
+  if (!raw || typeof raw !== "object") return null;
+  const pair = <T>(v: any, read: (e: any) => T): [T, T] | null =>
+    Array.isArray(v) && v.length === 2 && v.every((e) => e && typeof e === "object") ? [read(v[0]), read(v[1])] : null;
+  const keys = pair(raw.keys, (k) => ({ x: Number(k.x), y: Number(k.y) }));
+  const steps = pair(raw.steps, (v) => ({ large: Number(v.large), small: Number(v.small) }));
+  if (keys && steps) return { keys, steps };
+  const pg = (v: any) => (v && typeof v === "object" ? { p: Number(v.p), g: Number(v.g) } : null);
+  const east = pg(raw.east), upRight = pg(raw.upRight);
+  return east && upRight && [east.p, east.g, upRight.p, upRight.g].every(Number.isInteger)
+    ? customFromIntervals(tuning, east, upRight)
+    : null;
+}
+
 function normalisePitch(raw: any, format: Format): PitchMap {
   const m = defaultPitchMap();
   if (!raw || typeof raw !== "object") return m;
@@ -160,12 +182,10 @@ function normalisePitch(raw: any, format: Format): PitchMap {
     const layout = g.layout in LAYOUTS ? g.layout : DEFAULT_PITCH_GENERATOR.layout;
     const tuning = normaliseTuning(g.tuning);
     const key = Array.isArray(g.anchorKey) ? g.anchorKey.map(Number) : null;
-    const pg = (v: any) => (v && typeof v === "object" ? { p: Number(v.p), g: Number(v.g) } : null);
-    const east = pg(g.customLayout?.east), upRight = pg(g.customLayout?.upRight);
+    const customLayout = readCustomLayout(g.customLayout, tuning);
     m.generator = {
       layout,
-      // Only coerced here; customLayoutError judges it, and the layout panel says why.
-      ...(east && upRight ? { customLayout: { east, upRight } } : {}),
+      ...(customLayout ? { customLayout } : {}),
       tuning,
       anchorPitch: notePitch(format === 2 ? g.anchorPitch : g.anchorNote, format, tuning, DEFAULT_PITCH_GENERATOR.anchorPitch),
       anchorKey:

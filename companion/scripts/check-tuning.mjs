@@ -1200,7 +1200,9 @@ section("17. Scala output: each key's channel and note, and the .scl/.kbm files 
 section("18. layouts: worked out from the scale, the Harmonic Table where it means it, custom intervals");
 {
   const { wickiOffset, harmonicTableAvailable, layoutAsCustom, customLayoutError, layoutMatrix, stepName,
+          customFromIntervals, layoutDen, keyName,
           DEFAULT_CUSTOM_LAYOUT, rotateStep, pitchName } = await import("../src/lib/tuning.ts");
+  const { scalaMap, scalaValue } = await import("../src/lib/scala.ts");
   const { Interval: XtInterval } = await import("../src/lib/xentonal/index.ts");
 
   ok(wickiOffset(5, 2) === -2 && wickiOffset(7, 5) === -1 && wickiOffset(12, 7) === -1 && wickiOffset(2, 3) === 0,
@@ -1280,23 +1282,53 @@ section("18. layouts: worked out from the scale, the Harmonic Table where it mea
          `${layout} in ${JSON.stringify(tuning.generator)} depth ${tuning.depth}, as custom, plays the same`, JSON.stringify(c));
     }
   }
-  ok(JSON.stringify(layoutAsCustom(pitchMapFor({ layout: "wicki-hayden" }).generator)) === JSON.stringify(DEFAULT_CUSTOM_LAYOUT),
-     "meantone Wicki-Hayden as custom is a whole tone east and a fifth up-right, the default");
-  ok(JSON.stringify(layoutAsCustom(pitchMapFor({ layout: "harmonic-table" }).generator)) ===
-     JSON.stringify({ east: { p: -2, g: 4 }, upRight: { p: 0, g: 1 } }), "…and the Harmonic Table a third and a fifth");
-  ok(customLayoutError({ east: { p: 1, g: 2 }, upRight: { p: 2, g: 4 } }) !== null, "two intervals on one line are refused");
-  ok(customLayoutError({ east: { p: 65, g: 0 }, upRight: { p: 0, g: 1 } }) !== null &&
-     customLayoutError({ east: { p: 0.5, g: 0 }, upRight: { p: 0, g: 1 } }) !== null, "…and so are ones too large or fractional");
+  const custom = (k1, k2, v1, v2) => ({
+    keys: [{ x: k1[0], y: k1[1] }, { x: k2[0], y: k2[1] }],
+    steps: [{ large: v1[0], small: v1[1] }, { large: v2[0], small: v2[1] }],
+  });
+  ok(JSON.stringify(layoutAsCustom(pitchMapFor({ layout: "wicki-hayden" }).generator)) === JSON.stringify(custom([1, 0], [-2, -1], [1, 0], [0, 1])),
+     "meantone Wicki-Hayden as custom: a large step on (1, 0), a small one on (−2, −1)");
+  ok(JSON.stringify(layoutAsCustom(pitchMapFor({ layout: "harmonic-table" }).generator)) === JSON.stringify(custom([1, 0], [1, -1], [2, 0], [3, 1])),
+     "…and the Harmonic Table a third (2L) east and a fifth (3L 1s) up-right");
+  ok(customLayoutError(custom([1, 0], [-2, 0], [1, 0], [0, 1])) !== null && customLayoutError(custom([0, 0], [0, 1], [1, 0], [0, 1])) !== null,
+     "two key vectors in line are refused");
+  ok(customLayoutError(custom([65, 0], [0, 1], [1, 0], [0, 1])) !== null && customLayoutError(custom([1, 0], [0, 1], [0.5, 0], [0, 1])) !== null,
+     "…and so are vectors too large or fractional");
+  ok(customLayoutError(custom([1, 0], [0, 1], [1, 0], [2, 0])) === null && customLayoutError(custom([1, 0], [0, 1], [0, 0], [0, 0])) === null,
+     "…but step vectors in line, even nothing at all, are not");
   {
-    const g = pitchMapFor({ layout: "custom", customLayout: { east: { p: 1, g: 2 }, upRight: { p: 2, g: 4 } } }).generator;
+    const g = pitchMapFor({ layout: "custom", customLayout: custom([1, 1], [2, 2], [1, 0], [0, 1]) }).generator;
     ok(pitchMapError(g) !== null && pitchFrame({ generator: g }) === null && keyCents(g, 3, 3) === null,
        "a refused custom layout sends nothing and plays nothing, with a reason", String(pitchMapError(g)));
-    const ok2 = pitchMapFor({ layout: "custom", customLayout: { east: { p: 1, g: 0 }, upRight: { p: 0, g: 1 } } }).generator;
-    ok(pitchMapError(ok2) === null && pitchFrame({ generator: ok2 }) !== null, "a period east and a generator up-right is fine");
-    ok(stepName(ok2, 1, 0) === "perfect octave" && noteName(generatePitchAt(ok2, 3, 3)) === "D4",
-       "…its step east is an octave, D4 still on the centre", stepName(ok2, 1, 0));
-    const bp = { ...ok2, tuning: { period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 440 }, depth: 5 } };
-    ok(stepName(bp, 1, 0) === "period · 1902.0¢", "…and on 3/1 it is named as the period", stepName(bp, 1, 0));
+    const ok2 = pitchMapFor({ layout: "custom", customLayout: custom([1, 0], [1, -1], [5, 2], [3, 1]) }).generator;
+    ok(pitchMapError(ok2) === null && pitchFrame({ generator: ok2 }) !== null, "5L 2s east and 3L 1s up-right is fine");
+    ok(stepName(ok2, 1, 0) === "perfect octave" && stepName(ok2, 1, -1) === "perfect fifth" && noteName(generatePitchAt(ok2, 3, 3)) === "D4",
+       "…its step east is an octave and up-right a fifth, D4 still on the centre", stepName(ok2, 1, 0));
+    const t3 = { period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 440 }, depth: 5 };
+    const bp = { ...ok2, tuning: t3, customLayout: customFromIntervals(t3, { p: 1, g: 0 }, { p: 0, g: 1 }) };
+    ok(stepName(bp, 1, 0) === "period · 1902.0¢", "…and a period east on 3/1 is named as the period", stepName(bp, 1, 0));
+  }
+
+  // The keys may play a finer lattice than the tuning's, or a smaller one.
+  {
+    // 12-EDO with the chromatic semitone (1L − 1s) two keys down-right: quarter tones between.
+    const q = pitchMapFor({ tuning: edoTuning(12), layout: "custom", customLayout: custom([1, 0], [0, 2], [1, 0], [1, -1]) }).generator;
+    ok(pitchMapError(q) === null && pitchFrame({ generator: q }) !== null && layoutDen(q) === 2,
+       "a chromatic semitone on (0, 2) in 12-EDO is sent, and plays pitches halfway between");
+    ok(Math.abs(keyCents(q, 3, 4) - keyCents(q, 3, 3) - 50) < 1e-3 && Math.abs(keyCents(q, 4, 3) - keyCents(q, 3, 3) - 200) < 1e-3,
+       "…one key down-right is 50¢, one east a whole tone");
+    ok(stepName(q, 0, 1) === "1/2L − 1/2s · 50.0¢" && stepName(q, 0, 2) === "chromatic semitone" && stepName(q, 1, 0) === "whole tone",
+       "…named in fractions of a step, and whole intervals by their names", `${stepName(q, 0, 1)} / ${stepName(q, 0, 2)}`);
+    ok(keyName(q, 3, 4) === "D½♯4" && keyName(q, 3, 3) === "D4", "…and the key between D4 and D♯4 is D½♯4", keyName(q, 3, 4));
+    const m = scalaMap(q);
+    ok(m.edo === 24 && m.a === 4 && m.b === 1 && gridCoords(1).every(([x, y]) =>
+         Math.abs(scalaValue(m, x, y) - 60 - (keyCents(q, x, y) - 6000 - referenceOffsetCents(q.tuning, referenceOf(q))) / 50) < 1e-6),
+       "…and Scala output maps it as 24-EDO, every key on its quarter tone", JSON.stringify(m));
+    // Step vectors in line: every key a number of whole tones.
+    const w = pitchMapFor({ tuning: edoTuning(12), layout: "custom", customLayout: custom([1, 0], [0, 1], [1, 0], [2, 0]) }).generator;
+    ok(pitchMapError(w) === null && Math.abs(keyCents(w, 4, 3) - keyCents(w, 3, 3) - 200) < 1e-3 &&
+       Math.abs(keyCents(w, 3, 4) - keyCents(w, 3, 3) - 400) < 1e-3 && scalaMap(w).edo === 12,
+       "step vectors in line play one line of pitches, whole tones here, and map as 12-EDO");
   }
 
   // Step names outside the diatonic come from the scale itself.
@@ -1686,7 +1718,7 @@ section("22. presets: notes stored as pitches; format 1 read and converted");
   // Format 2 reads back exactly what was written.
   for (const patch of [{}, { tuning: { ...edoTuning(31), depth: 5, nameDepth: 3 }, anchorPitch: { p: 3, g: -7 }, referencePitch: { p: 0, g: 9 } },
                        { tuning: { period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 440 }, depth: 5 }, layout: "custom",
-                         customLayout: { east: { p: 1, g: 0 }, upRight: { p: 0, g: 1 } } }]) {
+                         customLayout: { keys: [{ x: 2, y: 1 }, { x: 0, y: 1 }], steps: [{ large: 1, small: 0 }, { large: 3, small: -1 }] } }]) {
     const p = defaultPreset();
     p.pitch.generator = { ...p.pitch.generator, ...patch };
     p.colors.colors = { "1,2": "#abcdef" };
@@ -1701,6 +1733,18 @@ section("22. presets: notes stored as pitches; format 1 read and converted");
     const g = readPreset(p, 2).pitch.generator;
     ok(same(g.anchorPitch, D4_PITCH) && same(g.referencePitch, C4_PITCH) && !("anchorNote" in g),
        "format 2: a pitch that is not one is the default, and names are not read");
+  }
+  {
+    // Custom layouts were first stored as intervals for the east and up-right keys.
+    const p = JSON.parse(JSON.stringify(defaultPreset()));
+    p.pitch.generator.layout = "custom";
+    p.pitch.generator.customLayout = { east: { p: -1, g: 2 }, upRight: { p: 0, g: 1 } };
+    const g = readPreset(p, 2).pitch.generator;
+    const step = (dx, dy) => keyCents(g, 3 + dx, 3 + dy) - keyCents(g, 3, 3);
+    ok(same(g.customLayout, { keys: [{ x: 1, y: 0 }, { x: 1, y: -1 }], steps: [{ large: 1, small: 0 }, { large: 3, small: 1 }] }) &&
+       Math.abs(step(1, 0) - 5 * 1200 / 31) < 1e-3 && Math.abs(step(1, -1) - 18 * 1200 / 31) < 1e-3,
+       "a custom layout stored as intervals is read as key and step vectors: a whole tone east, a fifth up-right",
+       JSON.stringify(g.customLayout));
   }
   ok(readPreset({ name: "x" }, 2) === null && readPreset(null, 1) === null && readPreset({ maps: [] }, 1) === null,
      "anything without colours is not a preset");

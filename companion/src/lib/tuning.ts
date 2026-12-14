@@ -38,14 +38,42 @@ export interface PG {
   g: number;
 }
 
+/** A key vector: a step across the grid, (1, 0) east and (1, −1) up-right (see `EAST`). */
+export interface KeyVec {
+  x: number;
+  y: number;
+}
+
 /**
- * A layout given by hand: the interval one key east plays, and the interval
- * one key up-right plays, before any rotation. Either may be any interval of
- * periods and generators, so long as the two are not on one line of pitches.
+ * A step vector in MOS coordinates: so many of the scale's large steps and so
+ * many of its small ones. In a scale whose steps are all one size the two are
+ * still told apart (as Xentonal's steps x and y), though they sound alike.
+ */
+export interface StepVec {
+  large: number;
+  small: number;
+}
+
+/**
+ * A layout given by hand: two key vectors, and the step vector each plays,
+ * before any rotation. The key vectors must not be on one line, or only that
+ * line of keys would sound. The step vectors may be anything, on one line or
+ * none: the keys then play a smaller lattice than the tuning's, or a finer
+ * one where the key vectors span more than one key (a chromatic semitone on
+ * (0, 2) in 12-EDO puts the quarter tones of 24-EDO between).
  */
 export interface CustomLayout {
-  east: PG;
-  upRight: PG;
+  keys: [KeyVec, KeyVec];
+  steps: [StepVec, StepVec];
+}
+
+/** Xentonal's step coordinates of a step vector: step x is the large one, or either where they are equal. */
+function stepsXY(mos: Mos, v: StepVec): { x: number; y: number } {
+  return mos.sigma >= 0 ? { x: v.large, y: v.small } : { x: v.small, y: v.large };
+}
+
+function stepVecOf(mos: Mos, s: { x: number; y: number }): StepVec {
+  return mos.sigma >= 0 ? { large: s.x, small: s.y } : { large: s.y, small: s.x };
 }
 
 export interface Layout {
@@ -82,15 +110,19 @@ const UP_RIGHT: XtKey = { x: 1, y: -1 };
  * third direction is their difference, a minor third, and every upward
  * triangle of keys is a major triad and every downward one minor.
  */
-const HARMONIC_TABLE: CustomLayout = { east: { p: -2, g: 4 }, upRight: { p: 0, g: 1 } };
+const HARMONIC_TABLE = { east: { p: -2, g: 4 }, upRight: { p: 0, g: 1 } };
 
 /**
- * A custom layout before one is set: Wicki-Hayden's in meantone, a whole tone
- * (two fifths less an octave) east and a fifth up-right.
+ * A custom layout before one is set: a large step east and a small one
+ * down-right. Choosing Custom starts from the layout on the keys instead
+ * (`layoutAsCustom`), so this is seldom seen.
  */
-export const DEFAULT_CUSTOM_LAYOUT: CustomLayout = { east: { p: -1, g: 2 }, upRight: { p: 0, g: 1 } };
+export const DEFAULT_CUSTOM_LAYOUT: CustomLayout = {
+  keys: [{ x: 1, y: 0 }, { x: 0, y: 1 }],
+  steps: [{ large: 1, small: 0 }, { large: 0, small: 1 }],
+};
 
-/** The largest |p| or |g| a custom interval may have: the board's own bound on key and step vectors keeps it sane. */
+/** The largest |entry| a custom key or step vector may have: the board's bound on key vectors. */
 export const CUSTOM_LIMIT = 64;
 
 /**
@@ -105,19 +137,33 @@ export function harmonicTableAvailable(t: Tuning): boolean {
   return f >= FIFTH_MIN && f < FIFTH_MAX;
 }
 
-/** A pitch generator's custom intervals, or the default ones. */
+/**
+ * A custom layout given as intervals, (p, g), for the east and up-right keys:
+ * how presets held them before custom layouts were key and step vectors. Put
+ * in the steps of the tuning's scale, or null if it has none to put them in.
+ */
+export function customFromIntervals(t: Tuning, east: PG, upRight: PG): CustomLayout | null {
+  const mos = scaleOf(t);
+  const s1 = mos?.toSteps(new XtInterval(east.p, east.g));
+  const s2 = mos?.toSteps(new XtInterval(upRight.p, upRight.g));
+  if (!mos || !s1 || !s2) return null;
+  return { keys: [{ ...EAST }, { ...UP_RIGHT }], steps: [stepVecOf(mos, s1), stepVecOf(mos, s2)] };
+}
+
+/** A pitch generator's custom layout, or the default one. */
 export function customLayoutOf(g: Pick<PitchGenerator, "customLayout">): CustomLayout {
   return g.customLayout ?? DEFAULT_CUSTOM_LAYOUT;
 }
 
 /** Why a custom layout can't be used, or null if it can. */
 export function customLayoutError(c: CustomLayout): string | null {
-  const all = [c.east.p, c.east.g, c.upRight.p, c.upRight.g];
+  const [k1, k2] = c.keys, [v1, v2] = c.steps;
+  const all = [k1.x, k1.y, k2.x, k2.y, v1.large, v1.small, v2.large, v2.small];
   if (!all.every((v) => Number.isInteger(v) && Math.abs(v) <= CUSTOM_LIMIT)) {
-    return `Each interval is a whole number of periods and generators, from −${CUSTOM_LIMIT} to ${CUSTOM_LIMIT}.`;
+    return `Each key and step vector is whole numbers from −${CUSTOM_LIMIT} to ${CUSTOM_LIMIT}.`;
   }
-  if (c.east.p * c.upRight.g - c.east.g * c.upRight.p === 0) {
-    return "The two intervals lie on one line of pitches, so the keys would play only that line. Pick two that are independent.";
+  if (k1.x * k2.y - k1.y * k2.x === 0) {
+    return "The two key vectors point along one line of keys, so only that line would sound. Pick two that are not in line.";
   }
   return null;
 }
@@ -154,30 +200,61 @@ function layoutKeys(
       return { keys: [EAST, DOWN_RIGHT], steps: [more, less] };
     case "wicki-hayden":
       return { keys: [EAST, { x: wickiOffset(nMore, nLess), y: -1 }], steps: [more, less] };
-    case "harmonic-table":
-    case "custom": {
-      const v = g.layout === "custom" ? customLayoutOf(g) : HARMONIC_TABLE;
-      if (customLayoutError(v) !== null) return null;
+    case "harmonic-table": {
+      const v = HARMONIC_TABLE;
       const s1 = mos.toSteps(new XtInterval(v.east.p, v.east.g));
       const s2 = mos.toSteps(new XtInterval(v.upRight.p, v.upRight.g));
       return s1 && s2 ? { keys: [EAST, UP_RIGHT], steps: [s1, s2] } : null;
+    }
+    case "custom": {
+      const c = customLayoutOf(g);
+      if (customLayoutError(c) !== null) return null;
+      return { keys: [c.keys[0], c.keys[1]], steps: [stepsXY(mos, c.steps[0]), stepsXY(mos, c.steps[1])] };
     }
   }
 }
 
 /**
+ * How finely a layout's keys divide the tuning's pitches: 1 where every key
+ * plays a whole pitch, as every layout does but a custom one whose key vectors
+ * span more than one key, which puts pitches between (Xentonal's den).
+ */
+export function layoutDen(g: Pick<PitchGenerator, "layout" | "rotation" | "tuning" | "customLayout">): number {
+  return xtGeometry({ ...g, anchorPitch: REFERENCE, anchorKey: [0, 0] })?.layout.den ?? 1;
+}
+
+/** n/den in lowest terms: "1", "1/2", "−3/4". */
+function fraction(n: number, den: number): string {
+  const g = gcdOf(Math.abs(n), den);
+  return den / g === 1 ? `${n / g}` : `${n / g}/${den / g}`;
+}
+
+function gcdOf(a: number, b: number): number {
+  return b === 0 ? a : gcdOf(b, a % b);
+}
+
+/**
  * The interval one step across the keys makes, in words, in whatever scale the
- * tuning has. A seven-note scale of the octave gets meantonal's names ("whole
- * tone", "perfect fifth down"); any other, the steps of its own scale ("2L 1s",
- * "1 step" where they are all one size, "period"), and the width in cents.
+ * tuning has. Named as the diatonic, it gets meantonal's names ("whole tone",
+ * "perfect fifth down"); otherwise, the steps of the scale played ("2L 1s",
+ * "1 step" where they are all one size, "period"), and the width in cents. A
+ * layout that puts pitches between the tuning's says them in fractions of a
+ * step ("1/2s").
  */
 export function stepName(g: PitchGenerator, dx: number, dy: number): string {
-  if (hasDiatonicLetters(g.tuning)) return stepIntervalName(layoutMatrix(g), dx, dy);
   const geo = xtGeometry({ ...g, anchorPitch: REFERENCE, anchorKey: [0, 0] });
+  const den = geo?.layout.den ?? 1;
+  if (den === 1 && hasDiatonicLetters(g.tuning)) return stepIntervalName(layoutMatrix(g), dx, dy);
   const u = geo?.layout.pitch({ x: dx, y: dy });
   if (!geo || !u) return "—";
+  // A whole interval of a finer layout still has its diatonic name.
+  if (hasDiatonicLetters(g.tuning) && u.p % den === 0 && u.g % den === 0) {
+    const p = u.p / den, q = u.g / den;
+    return stepIntervalName(new Map2D(5 * p + 3 * q, 0, 2 * p + q, 0), 1, 0);
+  }
+  // u is a numerator over den: the interval itself is i/den.
   let i = new XtInterval(u.p, u.g);
-  let cents = i.cents(geo.tuning);
+  let cents = i.cents(geo.tuning) / den;
   const down = cents < 0;
   if (down) {
     i = new XtInterval(-u.p + 0, -u.g + 0);
@@ -186,14 +263,15 @@ export function stepName(g: PitchGenerator, dx: number, dy: number): string {
   const s = geo.mos.toSteps(i);
   const width = `${cents.toFixed(1)}¢`;
   if (s === null) return width;
+  const n = (k: number) => fraction(k, den);
   let words: string;
-  if (i.p === 1 && i.g === 0) words = "period";
-  else if (geo.mos.sigma === 0) words = `${s.x + s.y} step${s.x + s.y === 1 ? "" : "s"}`;
+  if (i.p === den && i.g === 0) words = "period";
+  else if (geo.mos.sigma === 0) words = `${n(s.x + s.y)} step${s.x + s.y === den ? "" : "s"}`;
   else {
     const [large, small] = geo.mos.sigma > 0 ? [s.x, s.y] : [s.y, s.x];
-    const terms = [[large, "L"], [small, "s"]].filter(([n]) => n !== 0) as [number, string][];
+    const terms = [[large, "L"], [small, "s"]].filter(([k]) => k !== 0) as [number, string][];
     words = terms.length === 0 ? "unison"
-      : terms.map(([n, u], j) => (j === 0 ? `${n < 0 ? "−" : ""}${Math.abs(n)}${u}` : `${n < 0 ? "−" : "+"} ${Math.abs(n)}${u}`)).join(" ");
+      : terms.map(([k, u], j) => (j === 0 ? `${k < 0 ? "−" : ""}${n(Math.abs(k))}${u}` : `${k < 0 ? "−" : "+"} ${n(Math.abs(k))}${u}`)).join(" ");
   }
   return `${words}${down ? " down" : ""} · ${width}`;
 }
@@ -224,14 +302,17 @@ function rotateKey(k: XtKey, turns: number): XtKey {
  * both ways, so every key has one spelling.
  *
  * Needs a usable tuning; for one that isn't, the default tuning stands in, so
- * the names and the colours drawn from them still have something to show.
+ * the names and the colours drawn from them still have something to show. And
+ * needs keys that play whole pitches (Xentonal's den of 1), as every layout
+ * does but a custom one whose key vectors span more than one key: meantonal
+ * has no quarter tones. `layoutDen` says which.
  */
 export function layoutMatrix(g: Pick<PitchGenerator, "layout" | "rotation" | "tuning" | "customLayout">): Map2D {
   const geo = xtGeometry({ ...g, anchorPitch: REFERENCE, anchorKey: [0, 0] })
     ?? xtGeometry({ ...g, tuning: DEFAULT_TUNING, anchorPitch: REFERENCE, anchorKey: [0, 0] });
   if (geo === null) return new Map2D(1, 0, 0, 1);
   const at = (x: number, y: number) => {
-    const u = geo.layout.pitch({ x, y })!; // den is 1: every layout's keys have determinant ±1
+    const u = geo.layout.pitch({ x, y })!; // whole pitches: see above
     return { w: 5 * u.p + 3 * u.g, h: 2 * u.p + u.g };
   };
   const e = at(1, 0), dr = at(0, 1);
@@ -239,15 +320,18 @@ export function layoutMatrix(g: Pick<PitchGenerator, "layout" | "rotation" | "tu
 }
 
 /**
- * A layout's intervals, unrotated, as a custom layout would give them: what
- * the east and up-right keys play. What choosing Custom starts from.
+ * A layout, unrotated, as a custom layout would give it: its two key vectors
+ * and the step vectors they play. What choosing Custom starts from, so it
+ * changes nothing audible.
  */
 export function layoutAsCustom(g: PitchGenerator): CustomLayout | null {
   const geo = xtGeometry({ ...g, rotation: 0, anchorPitch: REFERENCE, anchorKey: [0, 0] });
   if (geo === null) return null;
-  const at = (x: number, y: number) => geo.layout.pitch({ x, y })!;
-  const e = at(1, 0), ur = at(1, -1);
-  return { east: { p: e.p, g: e.g }, upRight: { p: ur.p, g: ur.g } };
+  const { keys: k, steps: v } = geo.layout;
+  return {
+    keys: [{ x: k.m00, y: k.m10 }, { x: k.m01, y: k.m11 }],
+    steps: [stepVecOf(geo.mos, { x: v.m00, y: v.m10 }), stepVecOf(geo.mos, { x: v.m01, y: v.m11 })],
+  };
 }
 
 /** The board's centre key — the natural place to pin an anchor note. */
@@ -816,12 +900,26 @@ export function pitchName(t: Tuning, u: PG, opts: { den?: number; register?: boo
   const diatonic = hasDiatonicLetters(t);
   const letter = diatonic ? DIATONIC_LETTERS[nm.letter] : plainLetter(nm.letter);
   const between = nm.fraction === 0 ? "" : `+${nm.fraction}/${den}`;
-  // Chromas are counted over den as well; a whole number of them is what any
-  // layout here produces.
-  const chroma = nm.chroma % den === 0 ? glyphs(nm.chroma / den) : `${nm.chroma}/${den}♯`;
+  // Chromas are counted over den as well: a custom layout whose keys fall
+  // between the scale's pitches raises some by a part of one (D½♯4).
+  const chroma = nm.chroma % den === 0 ? glyphs(nm.chroma / den) : partGlyphs(nm.chroma, den);
   if (opts.register === false) return `${letter}${between}${chroma}`;
   const register = REFERENCE_REGISTER + nm.period + (diatonic && nm.letter >= 4 ? 1 : 0);
   return `${letter}${between}${chroma}${register}`;
+}
+
+const VULGAR: Record<string, string> = {
+  "1/2": "½", "1/3": "⅓", "2/3": "⅔", "1/4": "¼", "3/4": "¾",
+  "1/5": "⅕", "2/5": "⅖", "3/5": "⅗", "4/5": "⅘", "1/6": "⅙", "5/6": "⅚", "1/8": "⅛", "3/8": "⅜", "5/8": "⅝", "7/8": "⅞",
+};
+
+/** A part of a chroma, n/den of one: ½♯, 1¼♭, 2/7♯. */
+function partGlyphs(n: number, den: number): string {
+  const sign = n < 0 ? "♭" : "♯";
+  const whole = Math.floor(Math.abs(n) / den), rest = Math.abs(n) % den;
+  const g = gcdOf(rest, den);
+  const part = `${rest / g}/${den / g}`;
+  return `${whole > 0 ? whole : ""}${VULGAR[part] ?? part}${sign}`;
 }
 
 const ACCIDENTALS = /([♯♭])([⁰¹²³⁴⁵⁶⁷⁸⁹]+)|𝄪|𝄫|♯|♭|#|b|x/gu;

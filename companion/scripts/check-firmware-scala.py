@@ -134,13 +134,17 @@ int main(void)
 def configs() -> list[dict]:
     out = []
     for edo in (7, 12, 17, 19, 22, 31, 41, 53, 72):   # 5-EDO has no seven-note MOS
-        for layout in ("bosanquet", "wicki-hayden", "harmonic-table"):
+        for layout in ("bosanquet", "wicki-hayden", "harmonic-table", "custom"):
             for rotation in range(6):
                 for note, key in (("D4", [3, 3]), ("C1", [0, 6])):
                     # The pre-period shape, which normaliseTuning reads as edo at the
                     # diatonic depth.
                     out.append({"tuning": {"kind": "edo", "edo": edo}, "layout": layout,
-                                "rotation": rotation, "anchorNote": note, "anchorKey": key})
+                                "rotation": rotation, "anchorNote": note, "anchorKey": key,
+                                # A large step east and a chromatic semitone on (0, 2):
+                                # pitches halfway between, mapped in an EDO twice as fine.
+                                "customLayout": {"keys": [{"x": 1, "y": 0}, {"x": 0, "y": 2}],
+                                                 "steps": [{"large": 1, "small": 0}, {"large": 1, "small": -1}]}})
     return out
 
 

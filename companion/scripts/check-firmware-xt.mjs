@@ -177,13 +177,20 @@ const TUNINGS = [
   { period: OCTAVE, generator: { kind: "cents", cents: 234.5 }, depth: 6 },   // slendric
   { period: OCTAVE, generator: { kind: "edo", steps: 11, edo: 41 }, depth: 5 },
 ];
+/** A custom layout: two key vectors, and the (large, small) steps each plays. */
+const custom = (k1, k2, v1, v2) => ({ layout: "custom", customLayout: {
+  keys: [{ x: k1[0], y: k1[1] }, { x: k2[0], y: k2[1] }],
+  steps: [{ large: v1[0], small: v1[1] }, { large: v2[0], small: v2[1] }],
+} });
 const LAYOUTS = [
   { layout: "bosanquet" }, { layout: "wicki-hayden" }, { layout: "harmonic-table" },
-  // Custom: a period and a generator; two that reach every pitch the long way
-  // round; and a pair that reaches only every other pitch.
-  { layout: "custom", customLayout: { east: { p: 1, g: 0 }, upRight: { p: 0, g: 1 } } },
-  { layout: "custom", customLayout: { east: { p: 2, g: -3 }, upRight: { p: -1, g: 2 } } },
-  { layout: "custom", customLayout: { east: { p: -1, g: 3 }, upRight: { p: 1, g: -1 } } },
+  // Custom: a large step and a small one; two that reach the pitches the long
+  // way round; key vectors spanning four keys, which put pitches between the
+  // scale's; and step vectors in line, which play one line of them.
+  custom([1, 0], [1, -1], [1, 0], [0, 1]),
+  custom([1, 0], [0, 1], [2, -1], [-1, 3]),
+  custom([2, 1], [0, 2], [1, 0], [1, -1]),   // det 4: pitches between the scale's
+  custom([1, 0], [-1, 3], [1, 1], [2, 2]),   // step vectors in line, det 3
 ];
 // Notes are stored as pitches, (p, g) from F4; said here by their diatonic names.
 const pitch = (name) => { const u = pitchOfName(edoTuning(31), name); return { p: u.p, g: u.g }; };

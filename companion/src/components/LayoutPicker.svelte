@@ -15,11 +15,11 @@
   import {
     LAYOUTS, CENTRE_KEY, CUSTOM_LIMIT, keyName, keyCents, hzOfMidiCents, nameOf, D4_PITCH, tuningError, stepName,
     noteNameError, pitchOfName,
-    rotateStep, harmonicTableAvailable, customLayoutOf, customLayoutError, layoutAsCustom, xtTuning,
-    type LayoutId, type CustomLayout, type PG,
+    rotateStep, harmonicTableAvailable, customLayoutOf, customLayoutError, layoutAsCustom, xtGeometry, scaleOf,
+    edoOf, xtTuning, type LayoutId, type CustomLayout, type KeyVec, type StepVec,
   } from "../lib/tuning";
-  import { Interval as XtInterval } from "../lib/xentonal/index.ts";
   import { generateColorAt } from "../lib/colorMaps";
+  import { scalaMap } from "../lib/scala";
   import { ledColor } from "../lib/ledColor";
   import { ICON_SHIFT } from "../lib/tilingIcon";
   import { axialToPixel, hexPoints } from "../lib/layout";
@@ -113,32 +113,62 @@
       updatePitchGenerator({ layout });
       return;
     }
-    // Custom keeps the intervals it was last given; the first time, it starts
+    // Custom keeps the vectors it was last given; the first time, it starts
     // from the layout on the keys now, so choosing it changes nothing audible.
     const customLayout = pitchGen.customLayout ?? layoutAsCustom(pitchGen) ?? customLayoutOf(pitchGen);
     updatePitchGenerator({ layout, customLayout });
   }
 
+  // Custom: two key vectors, and the step vector of the scale each one plays.
   const custom = $derived(customLayoutOf(pitchGen));
   const customError = $derived(pitchGen.layout === "custom" ? customLayoutError(custom) : null);
-  const CUSTOM_ROWS = [
-    { key: "east", label: "East", dir: [1, 0] },
-    { key: "upRight", label: "Up-right", dir: [1, -1] },
-  ] as const;
+  const scale = $derived(scaleOf(pitchGen.tuning));
 
-  function setCustom(which: keyof CustomLayout, field: keyof PG, raw: string) {
+  function setKey(i: 0 | 1, field: keyof KeyVec, raw: string) {
     const v = Number(raw);
     if (!Number.isFinite(v)) return;
-    const next = { ...custom, [which]: { ...custom[which], [field]: Math.trunc(v) } };
-    updatePitchGenerator({ customLayout: next });
+    const keys: [KeyVec, KeyVec] = [{ ...custom.keys[0] }, { ...custom.keys[1] }];
+    keys[i][field] = Math.trunc(v);
+    updatePitchGenerator({ customLayout: { ...custom, keys } });
   }
 
-  /** An interval's width in the current tuning, for beside the inputs. */
-  function widthOf(v: PG): string {
-    const t = xtTuning(pitchGen.tuning);
-    if (!t || !Number.isInteger(v.p) || !Number.isInteger(v.g)) return "—";
-    return `${new XtInterval(v.p, v.g).cents(t).toFixed(1)}¢`;
+  function setStep(i: 0 | 1, field: keyof StepVec, raw: string) {
+    const v = Number(raw);
+    if (!Number.isFinite(v)) return;
+    const steps: [StepVec, StepVec] = [{ ...custom.steps[0] }, { ...custom.steps[1] }];
+    steps[i][field] = Math.trunc(v);
+    updatePitchGenerator({ customLayout: { ...custom, steps } });
   }
+
+  /** A step vector's width in the scale played, for beside the inputs. */
+  function widthOf(v: StepVec): string {
+    const t = xtTuning(pitchGen.tuning);
+    if (!t || !scale || !Number.isInteger(v.large) || !Number.isInteger(v.small)) return "—";
+    const [x, y] = scale.sigma >= 0 ? [v.large, v.small] : [v.small, v.large];
+    return `${(x * scale.stepX.cents(t) + y * scale.stepY.cents(t)).toFixed(1)}¢`;
+  }
+
+  // What the custom keys play, as a whole: a finer lattice than the tuning's
+  // where the key vectors span more than one key, a single line where the two
+  // step vectors are in line.
+  const customNotes = $derived.by(() => {
+    if (pitchGen.layout !== "custom" || customError) return [];
+    const geo = xtGeometry(pitchGen);
+    if (!geo) return [];
+    const out: string[] = [];
+    const [v1, v2] = custom.steps;
+    if (v1.large * v2.small - v1.small * v2.large === 0) {
+      out.push("The two step vectors are in line, so the keys play one line of the scale's pitches.");
+    }
+    const den = geo.layout.den;
+    if (den > 1) {
+      const edo = edoOf(pitchGen.tuning);
+      const played = scalaMap(pitchGen)?.edo ?? null;
+      out.push(`The keys play pitches between the scale's: ${den} to every one${
+        edo !== null && played !== null ? `, so ${edo}-EDO plays as ${played}-EDO` : ""}.`);
+    }
+    return out;
+  });
 
   /** How the live colour generator would fill an icon key under a layout. */
   function fillFor(layout: LayoutId): (x: number, y: number) => string {
@@ -190,29 +220,51 @@
   {/if}
 
   {#if pitchGen.layout === "custom"}
-    <div class="mt-3 flex flex-wrap items-end gap-x-6 gap-y-3" role="group" aria-label="Custom layout intervals">
-      {#each CUSTOM_ROWS as row}
+    <p class="m-0 mt-3 text-xs" style="color: var(--text-dim)">
+      Two key vectors, and what each plays in the scale's steps. Keys count east (1, 0) and down-right
+      (0, 1), so up-right is (1, −1); the keys must not be in line.
+    </p>
+    <div class="mt-2 flex flex-wrap items-end gap-x-8 gap-y-3" role="group" aria-label="Custom layout vectors">
+      {#each [0, 1] as const as i}
         <div class="field">
-          {row.label}: periods, generators
+          Vector {i + 1}: key (x, y) plays (L, s)
           <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
-            {#each ["p", "g"] as const as field}
+            {#each ["x", "y"] as const as field}
               <input
                 class="btn mono"
-                style="width: 64px"
+                style="width: 56px"
                 type="number"
                 step="1"
                 min={-CUSTOM_LIMIT}
                 max={CUSTOM_LIMIT}
-                value={custom[row.key][field]}
-                aria-label="{row.label} interval: {field === 'p' ? 'periods' : 'generators'}"
-                onchange={(e) => setCustom(row.key, field, e.currentTarget.value)}
+                value={custom.keys[i][field]}
+                aria-label="Key vector {i + 1}: {field}"
+                onchange={(e) => setKey(i, field, e.currentTarget.value)}
               />
             {/each}
-            <span class="mono text-xs" style="color: var(--text-dim)">{widthOf(custom[row.key])}</span>
+            <span style="color: var(--text-dim)" aria-hidden="true">→</span>
+            {#each ["large", "small"] as const as field}
+              <input
+                class="btn mono"
+                style="width: 56px"
+                type="number"
+                step="1"
+                min={-CUSTOM_LIMIT}
+                max={CUSTOM_LIMIT}
+                value={custom.steps[i][field]}
+                aria-label="Step vector {i + 1}: {field} steps"
+                title={field === "large" ? "Large steps" : "Small steps"}
+                onchange={(e) => setStep(i, field, e.currentTarget.value)}
+              />
+            {/each}
+            <span class="mono text-xs" style="color: var(--text-dim)">{widthOf(custom.steps[i])}</span>
           </div>
         </div>
       {/each}
     </div>
+    {#each customNotes as n}
+      <p class="note">{n}</p>
+    {/each}
     {#if customError}
       <p class="note" style="border-color: var(--crit); color: var(--crit)">{customError}</p>
     {/if}
