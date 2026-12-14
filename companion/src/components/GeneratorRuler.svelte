@@ -14,13 +14,16 @@
   // sideways scroll pans. Clicking a box sets the generator where it was
   // clicked, as on the ruler, and selects that scale: the view glides to frame
   // it, the other boxes fade back, and the rows move down to open a gap under
-  // the ruler (for what will go there). Escape lets it go; a click in the gap
+  // the ruler (for what will go there). Moving the generator out of the box
+  // passes the selection to the next box at that depth. Clicking a box sets
+  // the depth too, and a change of depth selects that depth's box (`depth`).
+  // Escape lets it go; a click in the gap
   // lets it go and goes back to the whole period. The ruler is a second view of the same number as the
   // "generator in cents" box, not a second source of truth: it draws whatever
   // `value` it is given and reports changes through `onchange`.
 
-  import { onMount } from "svelte";
-  import { mosBoxes, mosInfo, signatureOf, type MosBox } from "../lib/mosTree";
+  import { onMount, untrack } from "svelte";
+  import { edoGenerators, mosBoxes, mosInfo, signatureOf, type MosBox } from "../lib/mosTree";
 
   interface Props {
     /** The generator, in cents. */
@@ -28,20 +31,25 @@
     /** The period, in cents: the ruler's right-hand end. */
     max: number;
     onchange: (cents: number) => void;
-    /** Named generators to point out along the bottom edge, e.g. the common EDOs. */
-    marks?: { cents: number; label: string }[];
+    /** Called with k and n when an EDO marker, k\n, is clicked. */
+    onedo?: (steps: number, edo: number) => void;
+    /** The depth of the scale heard, kept in step with the selected box. */
+    depth?: number | null;
+    /** Called when a box is clicked: the generator where it was clicked, and the box's depth. */
+    onselect?: (cents: number, depth: number) => void;
     /** How many depths of MOS scales to show under the ruler; 0 for none. */
     depths?: number;
   }
-  let { value, max, onchange, marks = [], depths = 0 }: Props = $props();
+  let { value, max, onchange, onedo, depth = null, onselect, depths = 0 }: Props = $props();
 
-  const MARKS_H = 15; // room under the ruler for the marks' labels, when there are any
+  const MARKS_H = 15; // room under the ruler for the EDO markers' labels
+  const MAX_EDO_DEFAULT = 53;
   const LABEL_Y = 10; // baseline row for the cent numbers
   const RULER_TOP = 26; // the marker's tip touches this edge
   const RULER_BOTTOM = 58;
   const ROW_H = 28; // one depth of the tree
   const ROW_GAP = 3;
-  const TREE_GAP = 8; // between the ruler (or its marks) and the first row
+  const TREE_GAP = 8; // between the ruler (and its markers' row) and the first row
   const MIN_TICK_GAP = 8; // CSS px between the finest gradations
   const MIN_LABEL_GAP = 46; // CSS px between labelled gradations
   const STEPS = [0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000];
@@ -52,7 +60,7 @@
   // the marker is not clipped at the period.
   const LEFT = $derived(depths > 0 ? 26 : 10);
   const RIGHT = 10;
-  const marksH = $derived(marks.length ? MARKS_H : 0);
+  const marksH = $derived(depths > 0 ? MARKS_H : 0);
   const SELECTED_GAP = 36; // extra room opened above the rows while a scale is selected
   const FRAME = 0.85; // how much of the width a selected box is zoomed to fill
   const GLIDE_MS = 420;
@@ -74,6 +82,11 @@
   let hovered = $state<MosBox | null>(null);
   let selected = $state<MosBox | null>(null);
   let overGap = $state(false); // the pointer is over the gap, where a click lets go
+  // The largest EDO whose generators are marked in a selected scale's box.
+  let maxEdo = $state(MAX_EDO_DEFAULT);
+  // The EDO markers as last drawn, for clicking; and whether one is under the pointer.
+  let drawnEdos: { steps: number; edo: number; x: number; left: number; w: number }[] = [];
+  let overEdo = $state(false);
   // The pending frames of the view's glide and the gap's (below), if running.
   const viewGlide = { id: 0 }, gapGlide = { id: 0 };
   // The boxes as last drawn, for finding the one under the pointer.
@@ -90,6 +103,63 @@
       gap = 0;
     }
   });
+
+  // A selected scale follows the generator: moved past either end of its box
+  // (by dragging the ruler, the arrow keys or the cents box), the selection
+  // passes to the box at the same depth that now holds it, with no glide. On
+  // a boundary itself, the equal-stepped scale between two, it stays.
+  $effect.pre(() => {
+    const b = selected;
+    if (!b || !(max > 0)) return;
+    const f = value / max;
+    if (f >= b.lo && f <= b.hi) return;
+    const next = mosBoxes(b.depth, f, f).find((n) => n.depth === b.depth && n.lo <= f && f <= n.hi);
+    if (next) selected = next;
+  });
+
+  // The selection and the depth heard keep in step. A change of depth (the
+  // − and + buttons, or a generator on an EDO, where the scale stops early)
+  // selects the box at the new depth that holds the generator, as a click
+  // would, gliding to it; while the ruler is being dragged it changes without
+  // a glide, and selects nothing if nothing was. A depth with no row lets go.
+  let depthSeen: number | null | undefined = undefined;
+  $effect.pre(() => {
+    const d = depth;
+    if (depthSeen === undefined || d === depthSeen) {
+      depthSeen = d; // the first depth is only noted: nothing is selected on load
+      return;
+    }
+    depthSeen = d;
+    untrack(() => followDepth(d));
+  });
+
+  function followDepth(d: number | null) {
+    if (d === null || d < 1 || d > depths || !(max > 0)) {
+      deselect();
+      return;
+    }
+    if (dragging && !selected) return;
+    const b = boxHolding(d, value / max);
+    if (!b || (selected && same(b, selected))) return;
+    if (dragging) {
+      selected = b;
+      moveGap(SELECTED_GAP, GLIDE_MS);
+    } else select(b);
+  }
+
+  /**
+   * The box at `depth` holding the generator `f` (a fraction of the period).
+   * On the line between two, where the scale is equal-stepped, the one nearer
+   * the box selected now; with none selected, the lower.
+   */
+  function boxHolding(depth: number, f: number): MosBox | null {
+    const eps = 1e-12;
+    const held = mosBoxes(depth, f, f).filter((b) => b.depth === depth && b.lo <= f + eps && f - eps <= b.hi);
+    if (held.length < 2 || !selected) return held[0] ?? null;
+    const c = (selected.lo + selected.hi) / 2;
+    const dist = (b: MosBox) => Math.abs((b.lo + b.hi) / 2 - c);
+    return held.reduce((best, b) => (dist(b) < dist(best) ? b : best));
+  }
 
   const plotW = () => width - LEFT - RIGHT;
   const xOf = (cents: number) => LEFT + ((cents - view.lo) / (view.hi - view.lo)) * plotW();
@@ -206,26 +276,42 @@
       taken = left + w + GAP;
     }
 
-    // Named generators: a tick up from the bottom edge and a label underneath,
-    // in the accent colour so they read as a different kind of thing from cents.
-    if (marks.length) {
+    // EDO generators, k\n, inside the selected scale's box: a tick up from
+    // the bottom edge and a label underneath, in the accent colour. Where two
+    // would overlap, the smaller EDO keeps its place and the other is left out.
+    drawnEdos = [];
+    if (selected) {
       const accent = token("--accent");
+      ctx.font = `10px ${MONO}`;
+      const charW = ctx.measureText("0").width;
+      const right = LEFT + plotW();
+      const taken = new Uint8Array(Math.ceil(width) + 1);
+      const free = (l: number, r: number) => {
+        for (let x = Math.max(0, Math.floor(l)); x <= Math.min(width, Math.ceil(r)); x++) if (taken[x]) return false;
+        return true;
+      };
+      const from = Math.max(selected.lo, view.lo / max), to = Math.min(selected.hi, view.hi / max);
+      for (const e of from <= to ? edoGenerators(from, to, maxEdo) : []) {
+        const x = xOf((e.steps / e.edo) * max);
+        if (x < LEFT || x > right) continue;
+        const label = `${e.steps}\\${e.edo}`;
+        const w = label.length * charW;
+        const left = Math.min(Math.max(x - w / 2, 0), width - w);
+        if (!free(left - 3, left + w + 3)) continue;
+        taken.fill(1, Math.max(0, Math.floor(left - 3)), Math.min(taken.length, Math.ceil(left + w + 3)));
+        drawnEdos.push({ ...e, x, left, w });
+      }
       ctx.strokeStyle = accent;
       ctx.fillStyle = accent;
       ctx.lineWidth = 1.5;
-      let takenTo = -Infinity;
-      for (const m of [...marks].sort((a, b) => a.cents - b.cents)) {
-        if (m.cents <= 0 || m.cents >= max || m.cents < view.lo || m.cents > view.hi) continue;
-        const x = xOf(m.cents);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
+      for (const m of drawnEdos) {
         ctx.beginPath();
-        ctx.moveTo(x, RULER_BOTTOM);
-        ctx.lineTo(x, RULER_BOTTOM - bodyH * 0.3);
+        ctx.moveTo(m.x, RULER_BOTTOM);
+        ctx.lineTo(m.x, RULER_BOTTOM - bodyH * 0.3);
         ctx.stroke();
-        const w = ctx.measureText(m.label).width;
-        const left = Math.min(Math.max(x - w / 2, 0), width - w);
-        if (left < takenTo) continue; // no room beside the previous label
-        ctx.fillText(m.label, left, RULER_BOTTOM + 12);
-        takenTo = left + w + 3;
+        ctx.fillText(`${m.steps}\\${m.edo}`, m.left, RULER_BOTTOM + 12);
       }
       ctx.lineWidth = 1;
     }
@@ -350,7 +436,7 @@
     // Named so the effect tracks them; draw() reads the rest from the DOM.
     void value;
     void max;
-    void marks;
+    void maxEdo;
     void width;
     void themeTick;
     void depths;
@@ -504,6 +590,14 @@
     zoom(Math.exp(dy * 0.002), centsOfX(x));
   }
 
+  /** The EDO marker whose label or tick is at a point, if any. */
+  function edoAt(x: number, y: number) {
+    if (y >= RULER_BOTTOM && y < RULER_BOTTOM + MARKS_H) return drawnEdos.find((m) => x >= m.left - 2 && x <= m.left + m.w + 2) ?? null;
+    const bodyH = RULER_BOTTOM - RULER_TOP;
+    if (y >= RULER_BOTTOM - bodyH * 0.3 && y < RULER_BOTTOM) return drawnEdos.find((m) => Math.abs(x - m.x) <= 3) ?? null;
+    return null;
+  }
+
   /** Whether a point is in the gap opened over the rows while a scale is selected. */
   const inGap = (y: number) => selected !== null && y >= RULER_BOTTOM + marksH && y < treeTop;
 
@@ -517,6 +611,11 @@
     if (e.button !== 0) return;
     // The gap opened over the rows: a click there lets go of the scale and
     // goes back to the whole period.
+    const marker = edoAt(localX(e.clientX), localY(e.clientY));
+    if (marker) {
+      onedo?.(marker.steps, marker.edo);
+      return;
+    }
     if (inGap(localY(e.clientY))) {
       deselect();
       wholePeriod();
@@ -527,8 +626,10 @@
     if (depths > 0 && localY(e.clientY) >= treeTop - TREE_GAP / 2) {
       const b = boxAt(localX(e.clientX), localY(e.clientY));
       if (b) {
-        onchange(centsAt(e.clientX));
+        // Selected first, so the depth this sets finds it already chosen.
         select(b);
+        if (onselect) onselect(centsAt(e.clientX), b.depth);
+        else onchange(centsAt(e.clientX));
       }
       return;
     }
@@ -542,6 +643,7 @@
       return;
     }
     overGap = inGap(localY(e.clientY));
+    overEdo = edoAt(localX(e.clientX), localY(e.clientY)) !== null;
     const b = boxAt(localX(e.clientX), localY(e.clientY));
     if (b === hovered || (b && hovered && same(b, hovered))) return;
     hovered = b;
@@ -557,6 +659,7 @@
   function onLeave() {
     if (!dragging) hovered = null;
     overGap = false;
+    overEdo = false;
   }
 
   // Arrow keys: a tenth of a cent, or a whole cent with Shift. + and − zoom
@@ -587,7 +690,7 @@
 <canvas
   bind:this={canvas}
   class="block w-full select-none"
-  style="height: {HEIGHT}px; touch-action: none; cursor: {dragging ? 'ew-resize' : hovered || overGap ? 'pointer' : 'crosshair'}"
+  style="height: {HEIGHT}px; touch-action: none; cursor: {dragging ? 'ew-resize' : hovered || overGap || overEdo ? 'pointer' : 'crosshair'}"
   role="slider"
   tabindex="0"
   aria-label="Generator in cents"
@@ -602,8 +705,15 @@
   onpointerleave={onLeave}
   onkeydown={onKey}
 ></canvas>
-<div class="mt-1 flex min-h-6 items-center gap-3 text-xs" style="color: var(--text-dim)">
+<div class="mt-1 flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-xs" style="color: var(--text-dim)">
   <span>Scroll to zoom about the pointer, sideways to pan.</span>
+  {#if depths > 0}
+    <label class="flex items-center gap-1.5" title="EDO generators are marked inside a selected scale, up to this many divisions of the period">
+      EDOs to
+      <input type="range" min="5" max="350" step="1" bind:value={maxEdo} aria-label="Largest EDO marked" style="width: 110px" />
+      <span class="mono" style="min-width: 3ch">{maxEdo}</span>
+    </label>
+  {/if}
   {#if zoomed}
     <span class="mono">{view.lo.toFixed(2)}¢ to {view.hi.toFixed(2)}¢</span>
     <button class="btn text-xs" style="padding: 1px 8px" onclick={wholePeriod}>Whole period</button>

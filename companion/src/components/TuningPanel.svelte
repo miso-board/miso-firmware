@@ -27,14 +27,13 @@
   import GeneratorRuler from "./GeneratorRuler.svelte";
 
   // The tunings worth a button of their own, from the narrowest fifth to the
-  // widest — which is also left to right along the ruler underneath.
+  // widest.
   const FEATURED_EDOS = [7, 26, 19, 31, 12, 53, 41, 17, 22] as const;
   const OTHER_EDOS = SELECTABLE_EDOS.filter((e) => !(FEATURED_EDOS as readonly number[]).includes(e));
   const fifthSteps = (edo: number) => Math.round(Math.log2(1.5) * edo);
   const edoFifth = (edo: number) => (fifthSteps(edo) * 1200) / edo;
   // Depths of MOS scales shown under the ruler: 10 for now, scales of up to 144 notes.
   const MOS_DEPTHS = 10;
-  const RULER_MARKS = FEATURED_EDOS.map((edo) => ({ cents: edoFifth(edo), label: String(edo) }));
 
   const gen = $derived(activePreset().pitch.generator);
   const tuning = $derived(gen.tuning);
@@ -86,10 +85,24 @@
     setTuning({ period: OCTAVE, generator: { kind: "edo", steps: fifthSteps(edo), edo } });
   }
 
+  /** A generator of exactly `steps` of `edo` equal divisions of the period, as an EDO marker gives. */
+  function setEdoGenerator(steps: number, edo: number) {
+    setTuning({ generator: { kind: "edo", steps, edo } });
+  }
+
   /** A generator in cents, kept strictly inside the period. */
   function setGenerator(cents: number) {
+    setTuning({ generator: centsGenerator(cents) });
+  }
+
+  function centsGenerator(cents: number) {
     const hi = Math.floor(period * 1000 - 1) / 1000;
-    setTuning({ generator: { kind: "cents", cents: Math.min(hi, Math.max(0.001, cents)) } });
+    return { kind: "cents" as const, cents: Math.min(hi, Math.max(0.001, cents)) };
+  }
+
+  /** A box picked under the ruler: its generator where it was clicked, and its depth. */
+  function selectScale(cents: number, d: number) {
+    setTuning({ generator: centsGenerator(cents), depth: d });
   }
 
   /**
@@ -318,7 +331,8 @@
   </div>
 
   <div class="mt-3">
-    <GeneratorRuler value={generator} max={period} marks={octave ? RULER_MARKS : []} depths={MOS_DEPTHS} onchange={setGenerator} />
+    <GeneratorRuler value={generator} max={period} depths={MOS_DEPTHS} {depth}
+      onchange={setGenerator} onedo={setEdoGenerator} onselect={selectScale} />
   </div>
 
   <div class="mt-3 flex flex-wrap items-end gap-x-6 gap-y-3">

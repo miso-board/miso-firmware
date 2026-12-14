@@ -62,3 +62,29 @@ export function mosBoxes(maxDepth: number, from = 0, to = 1, minWidth = 0): MosB
   walk(1, 0, 0, 1, 0);
   return out;
 }
+
+function gcd(a: number, b: number): number {
+  while (b) [a, b] = [b, a % b];
+  return a;
+}
+
+/** A generator of k steps of n equal divisions of the period: k\n. */
+export interface EdoGenerator {
+  steps: number;
+  edo: number;
+}
+
+/**
+ * The EDO generators k\n, n up to `maxEdo`, from `from` to `to` (fractions of
+ * the period, both ends included: a box's ends are its equal-stepped scales),
+ * smallest EDO first. Each generator once, in its smallest EDO: 14\24 is 7\12.
+ */
+export function edoGenerators(from: number, to: number, maxEdo: number): EdoGenerator[] {
+  const out: EdoGenerator[] = [];
+  const eps = 1e-12;
+  for (let n = 2; n <= maxEdo; n++) {
+    const k0 = Math.max(1, Math.ceil(from * n - eps)), k1 = Math.min(n - 1, Math.floor(to * n + eps));
+    for (let k = k0; k <= k1; k++) if (gcd(k, n) === 1) out.push({ steps: k, edo: n });
+  }
+  return out;
+}

@@ -1754,7 +1754,7 @@ section("22. presets: notes stored as pitches; format 1 read and converted");
 
 section("23. MOS tree: every depth's boxes agree with Xentonal's descent");
 {
-  const { mosBoxes, mosInfo } = await import("../src/lib/mosTree.ts");
+  const { mosBoxes, mosInfo, edoGenerators } = await import("../src/lib/mosTree.ts");
   const { Tuning: XtTuning, Mos: XtMos } = await import("../src/lib/xentonal/index.ts");
   const D = 10, boxes = mosBoxes(D);
   ok([1, 2, 5, 10].every((d) => boxes.filter((b) => b.depth === d).length === 2 ** d) &&
@@ -1782,6 +1782,16 @@ section("23. MOS tree: every depth's boxes agree with Xentonal's descent");
   const diatonic = boxes.find((b) => b.depth === 4 && b.large === 5 && b.small === 2 && b.lo > 0.5);
   ok(diatonic && Math.abs(diatonic.lo * 1200 - 4800 / 7) < 1e-9 && Math.abs(diatonic.hi * 1200 - 720) < 1e-9 &&
      mosInfo(diatonic)?.name === "Diatonic", "5L 2s is the box from 4\\7 to 3\\5, named Diatonic");
+  {
+    // The EDO markers inside 5L 2s: 4\\7 to 3\\5, ends included, smallest EDO first.
+    const e = edoGenerators(4 / 7, 3 / 5, 31).map((g) => `${g.steps}\\${g.edo}`);
+    ok(JSON.stringify(e) === JSON.stringify(["3\\5", "4\\7", "7\\12", "10\\17", "11\\19", "13\\22", "15\\26", "16\\27", "17\\29", "18\\31"]),
+       "EDO generators in 5L 2s up to 31 are its ends and the meantone-to-superpyth EDOs, each once, smallest first", e.join(" "));
+    const all = edoGenerators(0, 1, 350);
+    ok(all.length === 37329 && all.every((g) => g.steps > 0 && g.steps < g.edo) &&
+       new Set(all.map((g) => g.steps / g.edo)).size === all.length,
+       "up to 350, every generator inside the period appears exactly once", String(all.length));
+  }
   {
     const narrow = mosBoxes(10, 0.58, 0.59, 0.001), key = (b) => `${b.depth} ${b.lo} ${b.hi}`;
     const got = new Set(narrow.map(key));
