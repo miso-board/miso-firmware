@@ -173,7 +173,7 @@ function layoutKeys(
  */
 export function stepName(g: PitchGenerator, dx: number, dy: number): string {
   if (hasDiatonicLetters(g.tuning)) return stepIntervalName(layoutMatrix(g), dx, dy);
-  const geo = xtGeometry({ ...g, anchorNote: "", anchorPitch: REFERENCE, anchorKey: [0, 0] });
+  const geo = xtGeometry({ ...g, anchorPitch: REFERENCE, anchorKey: [0, 0] });
   const u = geo?.layout.pitch({ x: dx, y: dy });
   if (!geo || !u) return "—";
   let i = new XtInterval(u.p, u.g);
@@ -227,8 +227,8 @@ function rotateKey(k: XtKey, turns: number): XtKey {
  * the names and the colours drawn from them still have something to show.
  */
 export function layoutMatrix(g: Pick<PitchGenerator, "layout" | "rotation" | "tuning" | "customLayout">): Map2D {
-  const geo = xtGeometry({ ...g, anchorNote: "", anchorPitch: REFERENCE, anchorKey: [0, 0] })
-    ?? xtGeometry({ ...g, tuning: DEFAULT_TUNING, anchorNote: "", anchorPitch: REFERENCE, anchorKey: [0, 0] });
+  const geo = xtGeometry({ ...g, anchorPitch: REFERENCE, anchorKey: [0, 0] })
+    ?? xtGeometry({ ...g, tuning: DEFAULT_TUNING, anchorPitch: REFERENCE, anchorKey: [0, 0] });
   if (geo === null) return new Map2D(1, 0, 0, 1);
   const at = (x: number, y: number) => {
     const u = geo.layout.pitch({ x, y })!; // den is 1: every layout's keys have determinant ±1
@@ -243,7 +243,7 @@ export function layoutMatrix(g: Pick<PitchGenerator, "layout" | "rotation" | "tu
  * the east and up-right keys play. What choosing Custom starts from.
  */
 export function layoutAsCustom(g: PitchGenerator): CustomLayout | null {
-  const geo = xtGeometry({ ...g, rotation: 0, anchorNote: "", anchorPitch: REFERENCE, anchorKey: [0, 0] });
+  const geo = xtGeometry({ ...g, rotation: 0, anchorPitch: REFERENCE, anchorKey: [0, 0] });
   if (geo === null) return null;
   const at = (x: number, y: number) => geo.layout.pitch({ x, y })!;
   const e = at(1, 0), ur = at(1, -1);
@@ -854,17 +854,7 @@ export function pitchOfName(t: Tuning, name: string): XtPitch | null {
   return u === null ? null : new XtPitch(u.p, u.g);
 }
 
-/**
- * A name in one tuning's naming scale, said in another's: the same pitch, renamed.
- * What keeps the anchor note and concert pitch where they are when the scale
- * changes underneath them. Unchanged if either tuning cannot name it.
- */
-export function renameNote(from: Tuning, to: Tuning, name: string): string {
-  const u = pitchOfName(from, name);
-  return (u && pitchName(to, u)) ?? name;
-}
-
-/** A diatonic pitch's name in a tuning's scale: the default anchor and concert pitch, said in it. */
+/** A pitch's name in a tuning's naming scale, or `fallback` for an unusable tuning. */
 export function nameOf(t: Tuning, u: PG, fallback: string): string {
   return pitchName(t, u) ?? fallback;
 }
@@ -889,16 +879,16 @@ function midiFloatUnshifted(t: Tuning, p: Pitch): number {
 // --- Concert pitch ----------------------------------------------------------
 
 /**
- * Concert pitch: one spelled note, and the frequency it sounds at.
+ * Concert pitch: one note, and the frequency it sounds at.
  *
  * A tuning says how wide every interval is; this says where the whole thing
  * sits. "A4 = 440 Hz" and "C4 = 261.63 Hz" are the same statement in 12-TET
  * and different ones in every other tuning, which is why it has to be said
- * with a note.
+ * with a note. The note is kept as a pitch, (p, g) from the reference F4, and
+ * named only to be shown (`pitchName`), so it means the same whatever the names.
  */
 export interface Reference {
-  /** A note of the scale, e.g. "C4" (see `pitchName`). */
-  note: string;
+  pitch: PG;
   hz: number;
 }
 
@@ -910,7 +900,7 @@ export interface Reference {
  * Rounding it would put a default preset three hundredths of a cent away from
  * a board that has never heard from this app.
  */
-export const DEFAULT_REFERENCE: Reference = { note: "C4", hz: 440 * 2 ** (-9 / 12) };
+export const DEFAULT_REFERENCE: Reference = { pitch: C4_PITCH, hz: 440 * 2 ** (-9 / 12) };
 
 export const REFERENCE_HZ_MIN = 20;
 export const REFERENCE_HZ_MAX = 8000;
@@ -923,14 +913,27 @@ function exampleNames(t: Tuning): string {
 }
 
 /**
- * Why a reference cannot be used, or null if it can. Its note is a name in the
- * tuning's own scale (see `pitchName`); an unusable tuning has no scale to
- * check it against, so then only the frequency is checked.
+ * Why a typed note name cannot be used, or null if it can: it must be a note
+ * of the tuning's naming scale (see `pitchName`). An unusable tuning has no
+ * scale to read it in.
  */
-export function referenceError(ref: Reference, t?: Tuning): string | null {
-  if (t !== undefined && scaleOf(t) !== null && pitchOfName(t, ref.note) === null) {
-    return `"${ref.note}" isn't a note of this scale — try ${exampleNames(t)}.`;
-  }
+export function noteNameError(t: Tuning, name: string): string | null {
+  if (scaleOf(t) === null) return "Fix the tuning first: it has no scale to name notes in.";
+  if (pitchOfName(t, name) !== null) return null;
+  return `"${name}" isn't a note of this scale — try ${exampleNames(t)}.`;
+}
+
+/** The furthest a stored pitch may be from the reference, in periods or generators. */
+export const PITCH_LIMIT = 4096;
+
+/** Whether a stored pitch is whole numbers within `PITCH_LIMIT`. */
+export function pitchOk(u: PG): boolean {
+  return [u.p, u.g].every((n) => Number.isInteger(n) && Math.abs(n) <= PITCH_LIMIT);
+}
+
+/** Why a reference cannot be used, or null if it can. */
+export function referenceError(ref: Reference): string | null {
+  if (!pitchOk(ref.pitch)) return "Concert pitch needs a note.";
   if (!Number.isFinite(ref.hz) || ref.hz < REFERENCE_HZ_MIN || ref.hz > REFERENCE_HZ_MAX) {
     return `Concert pitch must be between ${REFERENCE_HZ_MIN} and ${REFERENCE_HZ_MAX} Hz.`;
   }
@@ -947,8 +950,8 @@ export function referenceError(ref: Reference, t?: Tuning): string | null {
  */
 export function referenceOffsetCents(t: Tuning, ref: Reference = DEFAULT_REFERENCE): number {
   const xt = xtTuning(t);
-  const u = pitchOfName(t, ref.note);
-  if (xt === null || u === null || referenceError(ref, t) !== null) return 0; // an unusable one changes nothing
+  if (xt === null || referenceError(ref) !== null) return 0; // an unusable one changes nothing
+  const u = new XtPitch(ref.pitch.p, ref.pitch.g);
   const want = 69 + 12 * Math.log2(ref.hz / 440);
   const cents = (want - (referenceUnshifted(xt) + u.cents(xt)) / 100) * 100;
   // The default is zero up to float32 noise in Xentonal's cents; make it
@@ -957,9 +960,9 @@ export function referenceOffsetCents(t: Tuning, ref: Reference = DEFAULT_REFEREN
 }
 
 /** The reference a pitch generator carries, falling back to the default. */
-export function referenceOf(g: Pick<PitchGenerator, "referenceNote" | "referenceHz">): Reference {
+export function referenceOf(g: Pick<PitchGenerator, "referencePitch" | "referenceHz">): Reference {
   return {
-    note: g.referenceNote ?? DEFAULT_REFERENCE.note,
+    pitch: g.referencePitch ?? DEFAULT_REFERENCE.pitch,
     hz: g.referenceHz ?? DEFAULT_REFERENCE.hz,
   };
 }
@@ -1064,7 +1067,7 @@ export function matchToleranceCents(bendSemitones = MPE_BEND_SEMITONES): number 
  * Note there is no `offset` here. `pitchAt` applies
  * an offset BEFORE the matrix, so `M·(v + o) + a` means an offset and an anchor
  * are not interchangeable — under Wicki-Hayden `M·(0,1)` is `(−2,−1)`, not
- * `(0,1)`. Placement is expressed once, as `anchorNote` on `anchorKey`, which
+ * `(0,1)`. Placement is expressed once, as `anchorPitch` on `anchorKey`, which
  * folds the multiply in correctly and is what a player actually wants to say.
  */
 export interface PitchGenerator {
@@ -1072,8 +1075,12 @@ export interface PitchGenerator {
   /** The intervals of the custom layout; kept when another layout is chosen. */
   customLayout?: CustomLayout;
   tuning: Tuning;
-  /** A note of the scale, e.g. "D4" (see `pitchName`); renamed with the scale. */
-  anchorNote: string;
+  /**
+   * The note the anchor key plays, as (p, g) from the reference F4: D4 is
+   * (−2, 3). A pitch, not a name, so it is the same note however notes are
+   * named; the panels show and take it by name.
+   */
+  anchorPitch: PG;
   /** Which grid coordinate that note sits on. */
   anchorKey: [number, number];
   /** MPE bend range the note+bend encoding assumes. */
@@ -1083,8 +1090,8 @@ export interface PitchGenerator {
    * (0–5, so 60° each). See `layoutMatrix`.
    */
   rotation: number;
-  /** Concert pitch: this note of the scale… */
-  referenceNote: string;
+  /** Concert pitch: this note, as (p, g) like `anchorPitch`… */
+  referencePitch: PG;
   /** …sounds at this frequency. See `Reference`. */
   referenceHz: number;
 }
@@ -1101,11 +1108,11 @@ export interface PitchMap {
 export const DEFAULT_PITCH_GENERATOR: PitchGenerator = {
   layout: "bosanquet",
   tuning: DEFAULT_TUNING,
-  anchorNote: "D4",
+  anchorPitch: D4_PITCH,
   anchorKey: [...CENTRE_KEY] as [number, number],
   bendSemitones: MPE_BEND_SEMITONES,
   rotation: 0,
-  referenceNote: DEFAULT_REFERENCE.note,
+  referencePitch: DEFAULT_REFERENCE.pitch,
   referenceHz: DEFAULT_REFERENCE.hz,
 };
 
@@ -1115,7 +1122,7 @@ export function defaultPitchMap(): PitchMap {
 
 /**
  * The anchor vector a generator implies: the pitch offset that puts
- * `anchorNote` on `anchorKey`.
+ * `anchorPitch` on `anchorKey`.
  *
  * anchor = note − M·key. With the defaults this reproduces the firmware's
  * compiled-in constants exactly — Bosanquet D4 on (3,3) gives (23, 7),
@@ -1124,7 +1131,7 @@ export function defaultPitchMap(): PitchMap {
  */
 export function anchorVec(g: PitchGenerator): { w: number; h: number } {
   const matrix = layoutMatrix(g);
-  const u = anchorPitchOf(g);
+  const u = g.anchorPitch;
   const note = { w: XT_REFERENCE.w + 5 * u.p + 3 * u.g, h: XT_REFERENCE.h + 2 * u.p + u.g };
   const v = matrix.map(new MapVec(g.anchorKey[0], g.anchorKey[1]));
   return { w: note.w - v.x, h: note.h - v.y };
@@ -1162,30 +1169,14 @@ export interface XtGeometry {
 const geometryCache = new Map<string, XtGeometry | null>();
 
 /**
- * The pitch the anchor key plays: `anchorNote`, named in the tuning's scale.
- * A name the scale does not have falls back to D4's pitch, the default.
- */
-function anchorPitchOf(g: Pick<PitchGenerator, "tuning" | "anchorNote"> & { anchorPitch?: PG }): XtPitch {
-  if (g.anchorPitch) return new XtPitch(g.anchorPitch.p, g.anchorPitch.g);
-  return pitchOfName(g.tuning, g.anchorNote) ?? new XtPitch(D4_PITCH.p, D4_PITCH.g);
-}
-
-/** Why an anchor note cannot be used, or null if it can. */
-export function anchorNoteError(g: Pick<PitchGenerator, "tuning" | "anchorNote">): string | null {
-  if (scaleOf(g.tuning) === null || pitchOfName(g.tuning, g.anchorNote) !== null) return null;
-  return `"${g.anchorNote}" isn't a note of this scale — try ${exampleNames(g.tuning)}.`;
-}
-
-/**
  * A pitch generator's Xentonal geometry, or null for an unusable tuning or
  * custom layout.
  */
 export function xtGeometry(
-  g: Pick<PitchGenerator, "tuning" | "layout" | "rotation" | "anchorNote" | "anchorKey" | "customLayout">
-    & { anchorPitch?: PG },
+  g: Pick<PitchGenerator, "tuning" | "layout" | "rotation" | "anchorPitch" | "anchorKey" | "customLayout">,
 ): XtGeometry | null {
   const custom = g.layout === "custom" ? customLayoutOf(g) : null;
-  const id = JSON.stringify([g.tuning, g.layout, custom, g.rotation ?? 0, g.anchorPitch ?? g.anchorNote, g.anchorKey]);
+  const id = JSON.stringify([g.tuning, g.layout, custom, g.rotation ?? 0, g.anchorPitch, g.anchorKey]);
   const hit = geometryCache.get(id);
   if (hit !== undefined) return hit;
 
@@ -1201,7 +1192,7 @@ export function xtGeometry(
       const keys: XtMap2D = { m00: k1.x, m01: k2.x, m10: k1.y, m11: k2.y };
       const steps: XtMap2D = { m00: s1.x, m01: s2.x, m10: s1.y, m11: s2.y };
       const anchorKey: XtKey = { x: g.anchorKey[0], y: g.anchorKey[1] };
-      const layout = XtLayout.create(keys, steps, anchorKey, anchorPitchOf(g), mos);
+      const layout = XtLayout.create(keys, steps, anchorKey, new XtPitch(g.anchorPitch.p, g.anchorPitch.g), mos);
       if (layout) out = { tuning, mos, layout };
     }
   }
@@ -1276,6 +1267,7 @@ export function pitchMapError(g: PitchGenerator): string | null {
     const c = customLayoutError(customLayoutOf(g));
     if (c) return c;
   }
+  if (!pitchOk(g.anchorPitch)) return "The anchor key needs a note.";
   const geo = xtGeometry(g);
   if (geo === null) return "Xentonal can't lay this tuning out on the keys at this depth.";
   return geometryBoardError(geo);

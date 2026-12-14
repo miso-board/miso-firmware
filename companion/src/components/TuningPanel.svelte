@@ -18,7 +18,7 @@
     effectiveEdo, edoOfTuning, effectiveDepth, deepestDepth, generatorCents, isOctave,
     periodCents, periodName, pitchMapError, referenceOf, referenceError, referenceOffsetCents,
     samePeriod, scaleOf, scaleSignature, tuningError, customLayoutError, customLayoutOf,
-    nameOf, C4_PITCH, A4_PITCH, namesDepth, namesScaleOf, withNamesDepth,
+    nameOf, C4_PITCH, A4_PITCH, noteNameError, pitchOfName, type PG, namesDepth, namesScaleOf, withNamesDepth,
     type Period, type Tuning,
   } from "../lib/tuning";
   import {
@@ -132,7 +132,7 @@
   // --- concert pitch ---
 
   const reference = $derived(referenceOf(gen));
-  const refError = $derived(referenceError(reference, tuning));
+  const refError = $derived(referenceError(reference));
   // Notes are named in the scale, so the two usual concert pitches are said in
   // its names: C4 and A4 in the diatonic, whatever those pitches are called otherwise.
   const c4 = $derived(nameOf(tuning, C4_PITCH, "C4"));
@@ -161,8 +161,30 @@
     });
   }
 
-  function setReference(note: string, hz: number) {
-    updatePitchGenerator({ referenceNote: note, referenceHz: hz });
+  function setReference(pitch: PG, hz: number) {
+    noteError = null;
+    updatePitchGenerator({ referencePitch: pitch, referenceHz: hz });
+  }
+
+  // The note is stored as a pitch and typed as a name, as the anchor is (see
+  // LayoutPicker): a name the scale doesn't have is reported and changes nothing.
+  const refName = $derived(nameOf(tuning, reference.pitch, ""));
+  let noteDraft = $state("");
+  let noteError = $state<string | null>(null);
+  let lastRefName = $state<string | null>(null);
+  $effect(() => {
+    if (refName !== lastRefName) {
+      lastRefName = refName;
+      noteDraft = refName;
+      noteError = null;
+    }
+  });
+  function commitNote(raw: string) {
+    const name = raw.trim() || c4;
+    const u = pitchOfName(tuning, name);
+    noteDraft = name;
+    noteError = u ? null : noteNameError(tuning, name);
+    if (u) updatePitchGenerator({ referencePitch: { p: u.p, g: u.g } });
   }
 </script>
 
@@ -318,8 +340,9 @@
         <input
           class="btn mono"
           style="width: 72px"
-          value={reference.note}
-          onchange={(e) => updatePitchGenerator({ referenceNote: e.currentTarget.value.trim() || c4 })}
+          bind:value={noteDraft}
+          style:border-color={noteError ? "var(--crit)" : undefined}
+          onchange={(e) => commitNote(e.currentTarget.value)}
           aria-label="Concert pitch note, named in the scale"
           title="A note of the scale: C4, A4, F#3 in the diatonic; A4, C#3 … in any other"
         />
@@ -342,11 +365,11 @@
     <div class="field">
       Set to
       <div class="flex items-center gap-1 text-xs normal-case tracking-normal">
-        <button class="btn" onclick={() => setReference(c4, DEFAULT_REFERENCE.hz)}
+        <button class="btn" onclick={() => setReference(C4_PITCH, DEFAULT_REFERENCE.hz)}
           title="Every C on its 12-TET pitch">
           {c4} = 261.63
         </button>
-        <button class="btn" onclick={() => setReference(a4, 440)}
+        <button class="btn" onclick={() => setReference(A4_PITCH, 440)}
           title={a4 === "A4" ? undefined : "The note a diatonic would call A4"}>{a4} = 440</button>
       </div>
     </div>
@@ -358,6 +381,11 @@
     </p>
   {/if}
 
+  {#if noteError}
+    <p class="note" style="border-color: var(--crit); color: var(--crit)">
+      {noteError} Concert pitch is still {refName}.
+    </p>
+  {/if}
   {#if refError}
     <p class="note" style="border-color: var(--crit); color: var(--crit)">
       {refError} Until it is fixed, {c4} = 261.63 Hz is used.

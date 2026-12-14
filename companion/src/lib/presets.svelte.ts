@@ -18,16 +18,10 @@
 
 import { NUM_KEYS } from "./layout";
 import {
-  DEFAULT_PITCH_GENERATOR,
-  LAYOUTS,
   fifthCents,
-  normaliseTuning,
   tuningError,
-  REFERENCE_HZ_MAX,
-  REFERENCE_HZ_MIN,
   defaultPitchMap,
   pitchFrame,
-  renameNote,
   scaleOf,
   hasDiatonicLetters,
   type PitchGenerator,
@@ -35,12 +29,8 @@ import {
   type PitchMap,
 } from "./tuning";
 import {
-  PARTITIONS_MAX,
-  PARTITION_WIDTH_MAX,
   colourFrame,
-  coloursFromLedArray,
   chainShape,
-  normaliseLandmarks,
   edoWrap,
   wrapPeriod,
   wrapSizeOf,
@@ -54,19 +44,9 @@ import { outputFrame, scalaMap, type ScalaMap } from "./scala";
 import { sendBytes } from "./serial";
 import { ui, toast, fwAtLeast } from "./ui.svelte";
 import { mesh, gridCells, cellKey } from "./mesh.svelte";
+import { PRESET_SCHEMA, defaultPreset, readPreset, type Format, type Preset } from "./presetFormat";
 
-/**
- * One way of setting the instrument up.
- *
- * `settings` is a deliberate hold for preset-scoped options that do not exist
- * yet; unknown keys survive a load/save round trip rather than being dropped.
- */
-export interface Preset {
-  name: string;
-  colors: ColorLayer;
-  pitch: PitchMap;
-  settings?: Record<string, unknown>;
-}
+export type { Preset };
 
 /**
  * Firmware with Xentonal's `X` (pitch) and `Y` (colour) frames. Nothing older
@@ -77,25 +57,6 @@ export const XT_FW = [0, 13, 0] as const;
 
 /** Firmware with the `O` frame: Scala output, notes mapped for a Scala-tuned synth. */
 export const OUTPUT_FW = [0, 12, 0] as const;
-
-/**
- * The out-of-the-box preset.
- *
- * Its colours are the GENERATOR. This used to be a frozen 31-entry layer
- * mirroring the firmware's boot pattern by LED index; the two agree byte for byte
- * on a board at the origin — `DEFAULT_GENERATOR` was chosen so they would, and
- * `check-firmware-xt.mjs` holds both sides to it — but a table keyed by the
- * origin board's coordinates paints the origin's rows onto every board in a tiled
- * grid rather than each board's own. The generator is also what lets the whole
- * scheme go out as one `Y` frame and keep working after this app is closed.
- */
-function defaultPreset(): Preset {
-  return {
-    name: "Bosanquet",
-    colors: { colors: {}, generator: defaultGenerator() },
-    pitch: defaultPitchMap(),
-  };
-}
 
 export const presetState = $state({
   /** The presets as they are being edited. */
@@ -142,168 +103,36 @@ export function activePitch(): PitchMap {
 
 // --- storage ----------------------------------------------------------------
 
-const STORAGE_KEY = "miso-presets-v1";
-const STORAGE_KEY_COLORS_V2 = "miso-color-maps-v2";
-const STORAGE_KEY_COLORS_V1 = "miso-color-maps-v1";
-
-const asColours = (v: unknown): Record<string, string> | null =>
-  Array.isArray(v)
-    ? coloursFromLedArray(v as string[])
-    : v && typeof v === "object"
-      ? Object.fromEntries(Object.entries(v).map(([k, val]) => [k, String(val)]))
-      : null;
-
 /**
- * Read one stored entry, in any format this app has ever written.
- *
- * Three shapes arrive here: a v1 colour map (31-entry LED-indexed array), a v2
- * colour map (colours keyed by coordinate, optional generator), and a preset.
- * The first two get the default pitch mapping — 31-EDO Bosanquet with D4 on the
- * centre key — which is exactly what the firmware plays today, so migrating
- * changes nothing about how the instrument sounds.
+ * Presets are stored in format 2: notes as pitches, (p, g) from the reference
+ * F4 (`anchorPitch`, `referencePitch`), so they mean the same however notes
+ * are named. Format 1 held them as names, and older tunings and landmarks
+ * besides; it is read once and converted (`normalise`), and left in place as
+ * a backup.
  */
-function normalise(raw: any): Preset | null {
-  if (!raw || typeof raw !== "object") return null;
-
-  const colours = asColours(raw.colors?.colors ?? raw.colors);
-  if (!colours) return null;
-
-  const colors: ColorLayer = {
-    colors: colours,
-    generator: normaliseColorGenerator(raw.colors?.generator ?? raw.generator),
-  };
-
-  const pitch = normalisePitch(raw.pitch);
-
-  return {
-    name: String(raw.name ?? "Preset"),
-    colors,
-    pitch,
-    ...(raw.settings && typeof raw.settings === "object" ? { settings: raw.settings } : {}),
-  };
-}
+const STORAGE_KEY = "miso-presets-v2";
+const STORAGE_KEY_V1 = "miso-presets-v1";
 
 /**
- * A stored colour generator, in the current shape.
- *
- * Older documents gave the colour generator its own `layout` and `offset`; both
- * are dropped, since the rows now follow the pitch mapping. A document with no
- * generator at all was hand-painted: it gets the default one underneath, with
- * its painted keys kept as overrides, so "reset" has something to return to.
- */
-function normaliseColorGenerator(raw: any): GeneratorParams {
-  const d = defaultGenerator();
-  if (!raw || typeof raw !== "object") return d;
-  const palette = Array.isArray(raw.palette)
-    ? raw.palette.filter((c: unknown) => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c))
-    : [];
-  const isHex = (c: unknown): c is string => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c);
-  const partitions = (Array.isArray(raw.partitions) ? raw.partitions : [])
-    .filter((p: any) => p && isHex(p.color) && Number.isFinite(p.width))
-    .slice(0, PARTITIONS_MAX)
-    .map((p: any) => ({
-      width: Math.min(PARTITION_WIDTH_MAX, Math.max(1, Math.round(p.width))),
-      color: p.color as string,
-    }));
-  const letter = Math.round(Number(raw.anchorLetter));
-  const anchorPartition = Math.round(Number(raw.anchorPartition));
-  return {
-    autoColors: raw.autoColors === true,
-    wrapEdo: raw.wrapEdo === true,
-    symmetricRows: raw.symmetricRows === true,
-    symmetricPartitions: raw.symmetricPartitions === true,
-    // A partition scheme with no partitions has nothing to draw with.
-    scheme:
-      raw.scheme === "partitions" && partitions.length
-        ? "partitions"
-        : raw.scheme === "piano"
-          ? "piano"
-          : "accidental",
-    piano: {
-      natural: isHex(raw.piano?.natural) ? raw.piano.natural : d.piano.natural,
-      accidental: isHex(raw.piano?.accidental) ? raw.piano.accidental : d.piano.accidental,
-      centres: raw.piano?.centres === true,
-      centreNatural: isHex(raw.piano?.centreNatural) ? raw.piano.centreNatural : d.piano.centreNatural,
-      centreAccidental: isHex(raw.piano?.centreAccidental)
-        ? raw.piano.centreAccidental
-        : d.piano.centreAccidental,
-    },
-    partitions,
-    // Any natural of any scale: it is taken modulo the scale's size.
-    anchorLetter: letter >= 0 && letter < 1000 ? letter : 0,
-    anchorPartition:
-      anchorPartition >= 0 && anchorPartition < partitions.length ? anchorPartition : 0,
-    palette: palette.length ? palette : d.palette,
-    startAccidental: Number.isFinite(raw.startAccidental) ? Number(raw.startAccidental) : d.startAccidental,
-    brightness: Number.isFinite(raw.brightness) ? Number(raw.brightness) : d.brightness,
-    landmarks: normaliseLandmarks(raw),
-  };
-}
-
-
-function normalisePitch(raw: any): PitchMap {
-  const m = defaultPitchMap();
-  if (!raw || typeof raw !== "object") return m;
-
-  const g = raw.generator;
-  if (g && typeof g === "object") {
-    const layout = g.layout in LAYOUTS ? g.layout : DEFAULT_PITCH_GENERATOR.layout;
-    const tuning = normaliseTuning(g.tuning);
-    const key = Array.isArray(g.anchorKey) ? g.anchorKey.map(Number) : null;
-    const pg = (v: any) => (v && typeof v === "object" ? { p: Number(v.p), g: Number(v.g) } : null);
-    const east = pg(g.customLayout?.east), upRight = pg(g.customLayout?.upRight);
-    m.generator = {
-      layout,
-      // Only coerced here; customLayoutError judges it, and the layout panel says why.
-      ...(east && upRight ? { customLayout: { east, upRight } } : {}),
-      tuning,
-      anchorNote: typeof g.anchorNote === "string" ? g.anchorNote : DEFAULT_PITCH_GENERATOR.anchorNote,
-      anchorKey:
-        key && key.length === 2 && key.every(Number.isFinite)
-          ? ([key[0], key[1]] as [number, number])
-          : ([...DEFAULT_PITCH_GENERATOR.anchorKey] as [number, number]),
-      bendSemitones: Number.isFinite(g.bendSemitones)
-        ? Number(g.bendSemitones)
-        : DEFAULT_PITCH_GENERATOR.bendSemitones,
-      rotation: Number.isInteger(g.rotation) ? (((g.rotation % 6) + 6) % 6) : 0,
-      // Absent from presets saved before concert pitch existed, which played
-      // with every C on a 12-TET C — exactly what the default says.
-      referenceNote:
-        typeof g.referenceNote === "string" ? g.referenceNote : DEFAULT_PITCH_GENERATOR.referenceNote,
-      referenceHz:
-        Number.isFinite(g.referenceHz) && g.referenceHz >= REFERENCE_HZ_MIN && g.referenceHz <= REFERENCE_HZ_MAX
-          ? Number(g.referenceHz)
-          : DEFAULT_PITCH_GENERATOR.referenceHz,
-    };
-  }
-  // Older documents may carry per-key `overrides`. Nothing ever created them
-  // and the board never played them, so they are dropped.
-  return m;
-}
-
-/**
- * Load from storage, migrating the older colour-only formats forward.
- *
- * The superseded keys are left in place as a backup rather than deleted, which
- * is how the v1 -> v2 colour migration behaved too.
+ * Load from storage: format 2, or else format 1, converted and written back as
+ * format 2. The format 1 key is left in place as a backup.
  */
 export function load(): void {
   try {
-    const raw =
-      localStorage.getItem(STORAGE_KEY) ??
-      localStorage.getItem(STORAGE_KEY_COLORS_V2) ??
-      localStorage.getItem(STORAGE_KEY_COLORS_V1);
+    const v2 = localStorage.getItem(STORAGE_KEY);
+    const raw = v2 ?? localStorage.getItem(STORAGE_KEY_V1);
     if (!raw) return;
+    const format: Format = v2 !== null ? 2 : 1;
     const data = JSON.parse(raw);
-    const list = Array.isArray(data.presets) ? data.presets : data.maps;
-    if (!Array.isArray(list) || list.length === 0) return;
+    const list = Array.isArray(data.presets) ? data.presets : null;
+    if (!list || list.length === 0) return;
     const presets = list
-      .map(normalise)
+      .map((p: any) => readPreset(p, format))
       .filter((p: Preset | null): p is Preset => p !== null);
     presetState.presets = presets.length ? presets : [defaultPreset()];
     presetState.saved = presetState.presets.map((p) => JSON.stringify(p));
     presetState.active = Math.min(Math.max(0, data.active | 0), presetState.presets.length - 1);
-    persist(); // migrate storage forward on first load
+    persist(); // format 1 is written back as format 2
   } catch {}
 }
 
@@ -393,17 +222,9 @@ export function updateColorGenerator(patch: Partial<GeneratorParams>): void {
 export function updatePitchGenerator(patch: Partial<PitchGenerator>): void {
   const m = activePitch();
   const movesRows =
-    "layout" in patch || "rotation" in patch || "anchorNote" in patch || "anchorKey" in patch ||
+    "layout" in patch || "rotation" in patch || "anchorPitch" in patch || "anchorKey" in patch ||
     // Colours follow the scale's chain and letters, so a new scale recolours.
     ("tuning" in patch && scaleShape(m.generator.tuning) !== scaleShape(patch.tuning!));
-  // Notes are named in the scale, so a new scale renames them: the anchor key
-  // and the concert pitch keep their pitches under their new names.
-  if (patch.tuning && !("anchorNote" in patch)) {
-    patch = { ...patch, anchorNote: renameNote(m.generator.tuning, patch.tuning, m.generator.anchorNote) };
-  }
-  if (patch.tuning && !("referenceNote" in patch)) {
-    patch = { ...patch, referenceNote: renameNote(m.generator.tuning, patch.tuning, m.generator.referenceNote) };
-  }
   m.generator = { ...m.generator, ...patch };
   // A scheme that follows the tuning changes colour with it — the one case
   // where retuning does have to reach the LEDs.
@@ -549,7 +370,7 @@ function colorsSignature(): string {
   return JSON.stringify({
     colors: activeColors(),
     // The tuning too: which steps a layout puts where follows the scale.
-    geometry: [g.layout, g.customLayout ?? null, g.tuning, g.rotation ?? 0, g.anchorNote, g.anchorKey],
+    geometry: [g.layout, g.customLayout ?? null, g.tuning, g.rotation ?? 0, g.anchorPitch, g.anchorKey],
     wrap: wrapPeriod(activeColors().generator, g),
     canGenerate: canPushColorgen(),
     seen: mesh.seen,
@@ -764,7 +585,7 @@ export function resetPushed(): void {
 // --- interchange -----------------------------------------------------------
 
 export async function copyPresetJson(): Promise<void> {
-  const text = JSON.stringify({ schema: "miso-preset-1", ...activePreset() }, null, 2);
+  const text = JSON.stringify({ schema: PRESET_SCHEMA, ...activePreset() }, null, 2);
   try {
     await navigator.clipboard.writeText(text);
     toast("Preset JSON copied.");
@@ -773,10 +594,11 @@ export async function copyPresetJson(): Promise<void> {
   }
 }
 
-/** Accepts a preset, or either older colour-only document. */
+/** Accepts a preset in format 2, or in format 1 (any other schema), converted. */
 export function importPresetJson(text: string): boolean {
   try {
-    const p = normalise(JSON.parse(text));
+    const raw = JSON.parse(text);
+    const p = readPreset(raw, raw?.schema === PRESET_SCHEMA ? 2 : 1);
     if (!p) return false;
     addPreset(p);
     return true;

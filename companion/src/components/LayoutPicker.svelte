@@ -14,7 +14,7 @@
 
   import {
     LAYOUTS, CENTRE_KEY, CUSTOM_LIMIT, keyName, keyCents, hzOfMidiCents, nameOf, D4_PITCH, tuningError, stepName,
-    anchorNoteError,
+    noteNameError, pitchOfName,
     rotateStep, harmonicTableAvailable, customLayoutOf, customLayoutError, layoutAsCustom, xtTuning,
     type LayoutId, type CustomLayout, type PG,
   } from "../lib/tuning";
@@ -28,18 +28,38 @@
 
   const pitchGen = $derived(activePitch().generator);
 
-  // What the anchor key actually sounds. Equal to `anchorNote` when the note
-  // is one of the scale's; when it is not, the generator falls back and this
-  // shows what the board is really doing rather than what was typed.
+  // What the anchor key sounds, and its frequency.
   const anchorActual = $derived.by(() => {
     if (tuningError(pitchGen.tuning)) return null;
     const [x, y] = pitchGen.anchorKey;
     const cents = keyCents(pitchGen, x, y);
     return cents === null ? null : { name: keyName(pitchGen, x, y), hz: hzOfMidiCents(cents) };
   });
-  const anchorError = $derived(anchorNoteError(pitchGen));
   // D4's pitch, named in this scale: the default anchor.
   const homeNote = $derived(nameOf(pitchGen.tuning, D4_PITCH, "D4"));
+
+  // The anchor is stored as a pitch and typed as a name. The box holds what is
+  // being typed; a name that isn't a note of the scale is reported and changes
+  // nothing. When the stored note's name changes from elsewhere (a preset, the
+  // naming depth, Re-centre), the box follows it.
+  const anchorName = $derived(nameOf(pitchGen.tuning, pitchGen.anchorPitch, ""));
+  let anchorDraft = $state("");
+  let anchorError = $state<string | null>(null);
+  let lastAnchorName = $state<string | null>(null);
+  $effect(() => {
+    if (anchorName !== lastAnchorName) {
+      lastAnchorName = anchorName;
+      anchorDraft = anchorName;
+      anchorError = null;
+    }
+  });
+  function commitAnchor(raw: string) {
+    const name = raw.trim() || homeNote;
+    const u = pitchOfName(pitchGen.tuning, name);
+    anchorDraft = name;
+    anchorError = u ? null : noteNameError(pitchGen.tuning, name);
+    if (u) updatePitchGenerator({ anchorPitch: { p: u.p, g: u.g } });
+  }
 
   function nudgeAnchorKey(axis: 0 | 1, delta: number) {
     const key: [number, number] = [pitchGen.anchorKey[0], pitchGen.anchorKey[1]];
@@ -238,9 +258,9 @@
       <input
         class="btn mono text-sm normal-case tracking-normal"
         style="width: 72px"
-        value={pitchGen.anchorNote}
+        bind:value={anchorDraft}
         style:border-color={anchorError ? "var(--crit)" : undefined}
-        onchange={(e) => updatePitchGenerator({ anchorNote: e.currentTarget.value.trim() || homeNote })}
+        onchange={(e) => commitAnchor(e.currentTarget.value)}
         aria-label="Anchor note, named in the scale"
         title={anchorError ?? "A note of the scale: D4, F#3, Bb5 in the diatonic; A4, C#3 … in any other"}
       />
@@ -267,12 +287,12 @@
 
     <button
       class="btn text-sm"
-      onclick={() => updatePitchGenerator({ anchorKey: [CENTRE_KEY[0], CENTRE_KEY[1]], anchorNote: homeNote })}
+      onclick={() => { anchorError = null; updatePitchGenerator({ anchorKey: [CENTRE_KEY[0], CENTRE_KEY[1]], anchorPitch: D4_PITCH }); }}
     >Re-centre on {homeNote}</button>
   </div>
   {#if anchorError}
     <p class="note" style="border-color: var(--crit); color: var(--crit)">
-      {anchorError} Until it is fixed, {homeNote} is on that key.
+      {anchorError} The anchor is still {anchorName}.
     </p>
   {/if}
 </section>

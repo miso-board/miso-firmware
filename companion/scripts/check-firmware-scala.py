@@ -52,13 +52,16 @@ const { readFileSync } = await import("node:fs");
 const { pathToFileURL } = await import("node:url");
 const lib = (f) => pathToFileURL(`${process.argv[3]}/src/lib/${f}`).href;
 const { scalaMap, scalaNote, outputFrame } = await import(lib("scala.ts"));
-const { defaultPitchMap, normaliseTuning } = await import(lib("tuning.ts"));
+const { defaultPitchMap, normaliseTuning, pitchOfName } = await import(lib("tuning.ts"));
 const { LED_POS } = await import(lib("layout.ts"));
 const { configs, boards } = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const hex2 = (n) => n.toString(16).padStart(2, "0");
 const out = [];
 configs.forEach((cfg, i) => {
-  const g = { ...defaultPitchMap().generator, ...cfg, tuning: normaliseTuning(cfg.tuning) };
+  const { anchorNote, ...rest } = cfg;
+  const tuning = normaliseTuning(cfg.tuning);
+  const u = pitchOfName(tuning, anchorNote);  // presets hold the pitch; configs say it by name
+  const g = { ...defaultPitchMap().generator, ...rest, tuning, anchorPitch: { p: u.p, g: u.g } };
   const map = scalaMap(g);
   out.push(`FRAME ${i} ` + [...outputFrame(map).slice(1)].map(hex2).join(""));
   for (let b = 0; b < boards; b++) for (const [lx, ly] of LED_POS) {

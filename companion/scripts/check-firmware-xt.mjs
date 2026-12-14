@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   SELECTABLE_EDOS, FIFTH_MIN, DEFAULT_PITCH_GENERATOR, defaultPitchMap,
-  pitchFrame, keyCents, keyMidi, edoTuning, fifthTuning, OCTAVE, MAX_DEPTH,
+  pitchFrame, keyCents, keyMidi, edoTuning, fifthTuning, OCTAVE, MAX_DEPTH, pitchOfName,
 } from "../src/lib/tuning.ts";
 import { colourFrame, defaultGenerator, generateColorAt, wrapSizeOf } from "../src/lib/colorMaps.ts";
 
@@ -185,10 +185,12 @@ const LAYOUTS = [
   { layout: "custom", customLayout: { east: { p: 2, g: -3 }, upRight: { p: -1, g: 2 } } },
   { layout: "custom", customLayout: { east: { p: -1, g: 3 }, upRight: { p: 1, g: -1 } } },
 ];
+// Notes are stored as pitches, (p, g) from F4; said here by their diatonic names.
+const pitch = (name) => { const u = pitchOfName(edoTuning(31), name); return { p: u.p, g: u.g }; };
 const PLACEMENTS = [
-  { anchorNote: "D4", anchorKey: [3, 3], referenceNote: "C4", referenceHz: 440 * 2 ** (-9 / 12), bendSemitones: 48 },
-  { anchorNote: "F#3", anchorKey: [0, 0], referenceNote: "A4", referenceHz: 442, bendSemitones: 48 },
-  { anchorNote: "Bb5", anchorKey: [6, 4], referenceNote: "E4", referenceHz: 333.3, bendSemitones: 2 },
+  { anchorPitch: pitch("D4"), anchorKey: [3, 3], referencePitch: pitch("C4"), referenceHz: 440 * 2 ** (-9 / 12), bendSemitones: 48 },
+  { anchorPitch: pitch("F#3"), anchorKey: [0, 0], referencePitch: pitch("A4"), referenceHz: 442, bendSemitones: 48 },
+  { anchorPitch: pitch("Bb5"), anchorKey: [6, 4], referencePitch: pitch("E4"), referenceHz: 333.3, bendSemitones: 2 },
 ];
 
 const base = defaultGenerator();
@@ -255,7 +257,7 @@ console.log("2. pitch: cents, note and bend on every key");
   ok(lines.length === pitchCases.length, `one answer per frame (${lines.length}/${pitchCases.length})`);
   let keys = 0, silent = 0;
   pitchCases.forEach(({ g }, i) => {
-    const what = `${JSON.stringify(g.tuning)} ${g.layout} r${g.rotation} ${g.anchorNote}@${g.anchorKey}`;
+    const what = `${JSON.stringify(g.tuning)} ${g.layout} r${g.rotation} ${JSON.stringify(g.anchorPitch)}@${g.anchorKey}`;
     const [, accepted, got] = (lines[i] ?? "").split(" ");
     ok(accepted === "1", `${what}: board accepts the frame`);
     if (accepted !== "1") return;

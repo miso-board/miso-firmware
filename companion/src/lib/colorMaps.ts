@@ -716,16 +716,6 @@ export function colorAt(m: ColorLayer, pitchGen: PitchGenerator, x: number, y: n
   return generateColorAt(m.generator, pitchGen, x, y);
 }
 
-/** An LED-indexed array from the old storage format is a board at the origin. */
-export function coloursFromLedArray(arr: string[]): Record<string, string> {
-  const out: Record<string, string> = {};
-  arr.forEach((hex, led) => {
-    const pos = LED_POS[led];
-    if (pos) out[cellKey(pos[0], pos[1])] = String(hex);
-  });
-  return out;
-}
-
 /** 93 RGB bytes for one board, in LED-chain order, from absolute coordinates. */
 export function rgbForBoard(
   m: ColorLayer,

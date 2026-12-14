@@ -44,6 +44,8 @@ import {
   defaultPitchMap,
   referenceOf,
   referenceOffsetCents,
+  pitchOfName,
+  pitchName,
   referenceCents,
   xtGeometry,
   xtPitch,
@@ -114,10 +116,26 @@ const pitchAt = (l, x, y) => {
   return new Pitch(a * x + b * y + l.anchor.w, c * x + d * y + l.anchor.h);
 };
 
-const pitchMapFor = (patch) => {
+// Presets hold notes as pitches; the checks say them by name, in the tuning's
+// names, and this turns them into pitches.
+const pitchMapFor = ({ anchorNote, referenceNote, ...patch }) => {
   const m = defaultPitchMap();
   m.generator = { ...m.generator, ...patch };
+  const pitch = (name) => {
+    const u = pitchOfName(m.generator.tuning, name);
+    if (!u) throw new Error(`${name} is not a note of ${JSON.stringify(m.generator.tuning)}`);
+    return { p: u.p, g: u.g };
+  };
+  if (anchorNote !== undefined) m.generator.anchorPitch = pitch(anchorNote);
+  if (referenceNote !== undefined) m.generator.referencePitch = pitch(referenceNote);
   return m;
+};
+/** A name in one tuning's names, said in another's: the same pitch. */
+const rename = (from, to, name) => pitchName(to, pitchOfName(from, name));
+/** A concert pitch said by its diatonic name. */
+const refOf = (note, hz) => {
+  const u = pitchOfName(edoTuning(31), note);
+  return { pitch: { p: u.p, g: u.g }, hz };
 };
 
 // --- 1. golden regression against the pre-change implementation -------------
@@ -615,22 +633,21 @@ section("10. colour partitions: accidental rows are a special case; 7 + 5 repeat
 section("11. concert pitch: the reference note lands on its frequency, here and on the board");
 {
   const {
-    DEFAULT_REFERENCE, hzAt, referenceError,
+    DEFAULT_REFERENCE, hzAt, referenceError, noteNameError,
   } = await import("../src/lib/tuning.ts");
 
   const def = defaultPitchMap();
   ok(referenceOffsetCents(def.generator.tuning, referenceOf(def.generator)) === 0, "the default reference moves nothing");
   ok(DEFAULT_REFERENCE.hz.toFixed(2) === "261.63", "…and reads as C4 = 261.63 Hz");
-  ok(referenceOffsetCents(edoTuning(12), { note: "A4", hz: 440 }) === 0,
+  ok(referenceOffsetCents(edoTuning(12), refOf("A4", 440)) === 0,
      "A4 = 440 in 12-TET is the same statement as the default");
-  ok(Math.abs(referenceOffsetCents(edoTuning(31), { note: "A4", hz: 440 })) > 1,
+  ok(Math.abs(referenceOffsetCents(edoTuning(31), refOf("A4", 440))) > 1,
      "…but in 31-EDO it is a different one");
-  ok(referenceError({ note: "H4", hz: 440 }, edoTuning(31)) !== null && referenceError({ note: "A4", hz: 0 }) !== null,
-     "a bad note name or frequency is refused");
-  ok(referenceError({ note: "H4", hz: 440 }) === null,
-     "…the name only against a scale, since it is the scale that names the notes");
-  ok(referenceOffsetCents(edoTuning(31), { note: "H4", hz: 440 }) === 0,
-     "…and changes nothing");
+  ok(noteNameError(edoTuning(31), "H4") !== null && noteNameError(edoTuning(31), "A4") === null &&
+     referenceError(refOf("A4", 0)) !== null && referenceError({ pitch: { p: 0.5, g: 0 }, hz: 440 }) !== null &&
+     referenceError({ pitch: { p: 0, g: 5000 }, hz: 440 }) !== null,
+     "a typed name the scale lacks, a frequency out of range and a pitch that is not one are refused");
+  ok(referenceOffsetCents(edoTuning(31), refOf("A4", 0)) === 0, "…and a concert pitch that is refused changes nothing");
 
   // The X frame's last four bytes carry it: F4's cents above MIDI note 0, shifted.
   {
@@ -656,7 +673,7 @@ section("11. concert pitch: the reference note lands on its frequency, here and 
   for (const ref of references) {
     for (const tuning of tunings) {
       // Xentonal works in float32, as the board does, which costs up to ~0.0005¢.
-      const got = hzAt(tuning, SPN.toPitch(ref.note), ref);
+      const got = hzAt(tuning, SPN.toPitch(ref.note), refOf(ref.note, ref.hz));
       ok(Math.abs(1200 * Math.log2(got / ref.hz)) < 0.002,
          `${ref.note} sounds at ${ref.hz} Hz in ${JSON.stringify(tuning)}`, `${got}`);
       for (const id of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
@@ -1303,7 +1320,7 @@ section("18. layouts: worked out from the scale, the Harmonic Table where it mea
 
 section("19. names: the diatonic as everyone names it, any other scale lettered from the reference");
 {
-  const { pitchName, pitchOfName, renameNote, letterName, keyName, anchorNoteError, referenceError,
+  const { pitchName, pitchOfName, letterName, keyName, noteNameError, referenceError,
           referenceCents, xtTuning, hasDiatonicLetters, hzOfMidiCents } = await import("../src/lib/tuning.ts");
 
   // In the diatonic every key is named exactly as meantonal spells it.
@@ -1368,36 +1385,36 @@ section("19. names: the diatonic as everyone names it, any other scale lettered 
   ok(["H4", "F4#", "", "F", "4", "f#x"].every((n) => pitchOfName(d, n) === null), "nonsense is refused");
   ok(pitchOfName(t75, "L4") !== null && pitchOfName(t75, "M4") === null, "a letter past the scale's is refused");
 
-  // A new scale renames the notes, keeping their pitches.
-  for (const [from, to] of [[edoTuning(31), t75], [t75, edoTuning(31)], [edoTuning(31), SCALES[4]]]) {
+  // One pitch, named in each scale.
+  for (const to of [t75, SCALES[4], SCALES[5]]) {
     for (const name of ["D4", "F#3", "Bb5"]) {
-      const was = pitchOfName(from, name);
-      if (!was) continue;
-      const now = renameNote(from, to, name);
+      const was = pitchOfName(edoTuning(31), name);
+      const now = pitchName(to, was);
       const back = pitchOfName(to, now);
-      ok(back && back.p === was.p && back.g === was.g, `${name} renamed ${now}, the same pitch`);
+      ok(back && back.p === was.p && back.g === was.g, `${name} is ${now} in ${JSON.stringify(to.generator)}, and back`);
     }
   }
-  ok(renameNote(edoTuning(31), t75, "D4") === "J3" && renameNote(t75, edoTuning(31), "J3") === "D4",
-     "D4 in the diatonic is J3 in 7L 5s, and back", renameNote(edoTuning(31), t75, "D4"));
+  ok(rename(edoTuning(31), t75, "D4") === "J3" && rename(t75, edoTuning(31), "J3") === "D4",
+     "D4 in the diatonic is J3 in 7L 5s, and back", rename(edoTuning(31), t75, "D4"));
 
-  ok(anchorNoteError({ tuning: d, anchorNote: "H4" }) !== null && anchorNoteError({ tuning: d, anchorNote: "D4" }) === null &&
-     anchorNoteError({ tuning: t75, anchorNote: "L2" }) === null,
-     "an anchor note must be a note of the scale");
+  ok(noteNameError(d, "H4") !== null && noteNameError(d, "D4") === null && noteNameError(t75, "L2") === null &&
+     noteNameError(t75, "M2") !== null,
+     "a typed note must be a note of the scale");
   {
-    // An unknown anchor falls back to D4's pitch, whatever it is called.
-    const g = pitchMapFor({ tuning: t75, anchorNote: "Q9" }).generator;
-    ok(keyName(g, 3, 3) === "J3", "an anchor the scale does not have falls back to D4's pitch", keyName(g, 3, 3));
+    // The anchor is a pitch, so it is the same note named either way: D4's is J3 in 7L 5s.
+    const g = pitchMapFor({ tuning: t75 }).generator;
+    ok(keyName(g, 3, 3) === "J3", "the default anchor, D4's pitch, is named J3 in 7L 5s", keyName(g, 3, 3));
   }
 
   // Concert pitch, named in the scale, lands on its frequency.
   for (const t of [t75, SCALES[4], SCALES[5]]) {
-    const ref = { note: pitchName(t, { p: 0, g: 3 }), hz: 300 };
-    ok(referenceError(ref, t) === null, `${ref.note} is a concert pitch of ${JSON.stringify(t.generator)}`);
+    const name = pitchName(t, { p: 0, g: 3 });
+    const u = pitchOfName(t, name);
+    const ref = { pitch: { p: u.p, g: u.g }, hz: 300 };
+    ok(referenceError(ref) === null, `${name} is a concert pitch of ${JSON.stringify(t.generator)}`);
     const xt = xtTuning(t);
-    const u = pitchOfName(t, ref.note);
     const hz = hzOfMidiCents(referenceCents(t, ref) + u.cents(xt));
-    ok(Math.abs(hz - 300) < 0.01, `${ref.note} = 300 Hz sounds at 300 Hz`, hz.toFixed(4));
+    ok(Math.abs(hz - 300) < 0.01, `${name} = 300 Hz sounds at 300 Hz`, hz.toFixed(4));
   }
 }
 
@@ -1549,7 +1566,7 @@ section("20. colours: chain levels, runs, wrap and landmarks in any scale");
 
 section("21. naming depth: the diatonic by default, or any depth asked for");
 {
-  const { diatonicDepth, namesDepth, withNamesDepth, renameNote, keyName, pitchName, normaliseTuning, tuningError,
+  const { diatonicDepth, namesDepth, withNamesDepth, keyName, pitchName, normaliseTuning, tuningError,
           scaleLetterName, scaleLetterOrder } = await import("../src/lib/tuning.ts");
   const { colourFrame, defaultGenerator, generateColorAt } = await import("../src/lib/colorMaps.ts");
 
@@ -1577,10 +1594,10 @@ section("21. naming depth: the diatonic by default, or any depth asked for");
   }
 
   const t4 = edoTuning(31), t5 = { ...edoTuning(31), depth: 5 };
-  ok(renameNote(t4, t5, "D4") === "D4" && renameNote(t4, { ...t5, nameDepth: 5 }, "D4") === "J3" &&
-     renameNote(t4, { ...t5, nameDepth: 3 }, "C♯4") === "E♭3" && renameNote({ ...t5, nameDepth: 3 }, t4, "E♭3") === "C♯4",
+  ok(rename(t4, t5, "D4") === "D4" && rename(t4, { ...t5, nameDepth: 5 }, "D4") === "J3" &&
+     rename(t4, { ...t5, nameDepth: 3 }, "C♯4") === "E♭3" && rename({ ...t5, nameDepth: 3 }, t4, "E♭3") === "C♯4",
      "a deeper scale keeps the diatonic's names; named by itself or a parent, they change (C♯4 is 2L 3s's E♭3, and back)",
-     renameNote(t4, { ...t5, nameDepth: 3 }, "C♯4"));
+     rename(t4, { ...t5, nameDepth: 3 }, "C♯4"));
   ok(pitchName({ ...t5, nameDepth: 6 }, { p: 0, g: 0 }) === "A4" && pitchName({ ...edoTuning(31), depth: 2, nameDepth: 2 }, { p: 0, g: 1 }) !== null,
      "a child's or a parent's letters are plain letters");
 
@@ -1607,8 +1624,7 @@ section("21. naming depth: the diatonic by default, or any depth asked for");
       const named = { ...base, nameDepth };
       let same = true;
       for (const layout of ["bosanquet", "wicki-hayden"]) {
-        // The anchor and concert pitch renamed, as the app renames them, so they are the same pitches.
-        const as = (tuning) => ({ tuning, layout, anchorNote: renameNote(base, tuning, "D4"), referenceNote: renameNote(base, tuning, "C4") });
+        const as = (tuning) => ({ tuning, layout });
         const a = pitchMapFor(as(base)).generator, b = pitchMapFor(as(named)).generator;
         for (const scheme of schemes) {
           const fa = colourFrame(scheme, a), fb = colourFrame(scheme, b);
@@ -1626,6 +1642,68 @@ section("21. naming depth: the diatonic by default, or any depth asked for");
      scaleLetterOrder(edoTuning(31)).map((i) => scaleLetterName(edoTuning(31), i)).join(" ") === "C D E F G A B" &&
      scaleLetterOrder({ ...fifthTuning(680), depth: 5 }).map((i) => scaleLetterName({ ...fifthTuning(680), depth: 5 }, i)).join(" ") === "A B C D E F G H I",
      "landmark letters: the pentatonic's are C D F G A, the diatonic's from C, plain letters from A");
+}
+
+// --- 22. presets: format 2, and format 1 converted ------------------------------
+
+section("22. presets: notes stored as pitches; format 1 read and converted");
+{
+  const { readPreset, defaultPreset, PRESET_SCHEMA } = await import("../src/lib/presetFormat.ts");
+  const { C4_PITCH, D4_PITCH } = await import("../src/lib/tuning.ts");
+  const pg = (t, n) => { const u = pitchOfName(t, n); return { p: u.p, g: u.g }; };
+  // Equal as data, whatever order the keys were written in.
+  const canon = (v) => Array.isArray(v) ? v.map(canon)
+    : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v;
+  const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+
+  // Format 1, as the app exported it: names, the old tuning and landmark fields.
+  const v1 = (generator, colours = {}) => ({
+    schema: "miso-preset-1", name: "Old",
+    colors: { colors: { "0,0": "#123456" }, generator: { palette: ["#ff0000", "#00ff00"], lightenCDE: true, lightenCDEAmount: 60, ...colours } },
+    pitch: { generator: { layout: "wicki-hayden", anchorKey: [2, 4], bendSemitones: 48, rotation: 1,
+                          referenceHz: 440, tuning: { kind: "edo", edo: 31 }, anchorNote: "D3", referenceNote: "A4", ...generator } },
+  });
+  {
+    const p = readPreset(v1({}), 1);
+    const g = p.pitch.generator;
+    ok(same(g.tuning, edoTuning(31)) && same(g.anchorPitch, pg(edoTuning(31), "D3")) && same(g.referencePitch, pg(edoTuning(31), "A4")) &&
+       g.referenceHz === 440 && g.layout === "wicki-hayden" && same(g.anchorKey, [2, 4]) && g.rotation === 1 &&
+       !("anchorNote" in g) && !("referenceNote" in g),
+       "format 1: names become pitches, the old tuning a tuning", JSON.stringify(g));
+    ok(p.colors.colors["0,0"] === "#123456" && p.colors.generator.landmarks["wicki-hayden"].on &&
+       same(p.colors.generator.landmarks["wicki-hayden"].letters, [4, 5, 6]) && p.colors.generator.landmarks["wicki-hayden"].amount === 60,
+       "format 1: painted keys kept, old landmarks converted");
+  }
+  {
+    // Named for a while by the scale played: 7L 5s's J3 and H3 are D4 and C4.
+    const t75 = { period: OCTAVE, generator: { kind: "edo", steps: 18, edo: 31 }, depth: 5 };
+    const g = readPreset(v1({ tuning: t75, anchorNote: "J3", referenceNote: "H3" }), 1).pitch.generator;
+    ok(same(g.anchorPitch, D4_PITCH) && same(g.referencePitch, C4_PITCH), "format 1: names in the scale played's own letters are read too");
+    const bad = readPreset(v1({ anchorNote: "Q9", referenceNote: 7 }), 1).pitch.generator;
+    ok(same(bad.anchorPitch, D4_PITCH) && same(bad.referencePitch, C4_PITCH), "format 1: a name that is no note is the default");
+  }
+
+  // Format 2 reads back exactly what was written.
+  for (const patch of [{}, { tuning: { ...edoTuning(31), depth: 5, nameDepth: 3 }, anchorPitch: { p: 3, g: -7 }, referencePitch: { p: 0, g: 9 } },
+                       { tuning: { period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 440 }, depth: 5 }, layout: "custom",
+                         customLayout: { east: { p: 1, g: 0 }, upRight: { p: 0, g: 1 } } }]) {
+    const p = defaultPreset();
+    p.pitch.generator = { ...p.pitch.generator, ...patch };
+    p.colors.colors = { "1,2": "#abcdef" };
+    const back = readPreset(JSON.parse(JSON.stringify({ schema: PRESET_SCHEMA, ...p })), 2);
+    ok(same(back, p), `format 2 round trip: ${JSON.stringify(patch)}`);
+  }
+  {
+    const p = JSON.parse(JSON.stringify(defaultPreset()));
+    p.pitch.generator.anchorPitch = { p: 1.5, g: 0 };
+    p.pitch.generator.referencePitch = { p: 0, g: 99999 };
+    p.pitch.generator.anchorNote = "C4";
+    const g = readPreset(p, 2).pitch.generator;
+    ok(same(g.anchorPitch, D4_PITCH) && same(g.referencePitch, C4_PITCH) && !("anchorNote" in g),
+       "format 2: a pitch that is not one is the default, and names are not read");
+  }
+  ok(readPreset({ name: "x" }, 2) === null && readPreset(null, 1) === null && readPreset({ maps: [] }, 1) === null,
+     "anything without colours is not a preset");
 }
 
 // --- summary ---------------------------------------------------------------
