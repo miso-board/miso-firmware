@@ -6,12 +6,12 @@
   // Two ways to cut the chain up: by accidental (equal slices of seven), or as
   // a hand-built list of partitions of any widths.
 
-  import { accidentalLabel, edoOf } from "../lib/tuning";
+  import { accidentalLabel } from "../lib/tuning";
   import { swatchStyle } from "../lib/ledColor";
   import { defaultRowColor } from "../lib/autoColors";
   import {
     FIFTHS_LETTERS, PARTITIONS_MAX, PARTITION_WIDTH_MAX,
-    COLORGEN_PART_MAX, COLORGEN_PAL_MAX, LANDMARK_LETTERS, landmarkFor, edoWrap, wrapPeriod,
+    COLORGEN_PART_MAX, COLORGEN_PAL_MAX, LANDMARK_LETTERS, landmarkFor, edoWrap, wrapPeriod, wrapEdoOf,
     defaultGenerator, fifthsName, partitionStarts, partitionsFromAccidentals,
     expandSymmetric, symmetricFromRows, symmetricFromPartitions,
     type GeneratorParams, type Partition, type PianoColors,
@@ -101,7 +101,7 @@
   const limit = $derived(colorGenerationLimit());
 
   // Wrapping accidental rows to the EDO: offered only when the tuning is one.
-  const edo = $derived(edoOf(activePitch().generator.tuning));
+  const edo = $derived(wrapEdoOf(activePitch().generator.tuning));
   const wrapped = $derived(wrapPeriod(gen, activePitch().generator));
   const wrapWidths = $derived(wrapped !== null ? edoWrap(wrapped).widths : []);
 

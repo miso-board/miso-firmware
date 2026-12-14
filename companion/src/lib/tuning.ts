@@ -20,9 +20,9 @@
 //    which is a fifth. It lives entirely in (w, h) pitch space and so is
 //    independent of tuning: Bosanquet, Wicki-Hayden and the Harmonic Table mean
 //    the same thing in any EDO.
-//  - A TUNING is one number, the width of the fifth in cents. Every tuning in
-//    the meantone family is determined by it, and an EDO is just one way to
-//    choose it. That is why this module needs no per-EDO step lattice.
+//  - A TUNING is a period, a generator and a depth (see `Tuning`): any rank-2
+//    tuning, heard through any of its MOS scales. Meantone is a fifth on an
+//    octave at depth 4, and an EDO is just one way to give the generator.
 
 import { Pitch, Interval, Map2D, MapVec, SPN, WICKI_FROM } from "meantonal";
 import {
@@ -187,46 +187,108 @@ export function noteName(p: Pitch): string {
 // --- Tuning -----------------------------------------------------------------
 
 /**
- * A tuning, however the user chose to say it.
- *
- * Both forms reduce to a single fifth width in cents. The `edo` form is the
- * familiar one; the `fifth` form is the escape hatch, because the historical
- * temperaments are not EDOs — 1/4-comma meantone's 696.578¢ fifth gives a pure
- * 5:4 major third, and no equal division does.
+ * The period: the interval the scale repeats at. The octave, a whole-number
+ * ratio wider than it (3/1 is the tritave), or an equal part of the octave.
  */
-export type Tuning =
-  | { kind: "edo"; edo: number }
-  | { kind: "fifth"; cents: number };
+export type Period =
+  | { kind: "ratio"; ratio: number } // ratio:1, from 2 (the octave) to 8
+  | { kind: "division"; parts: number }; // 1\parts of the octave, from 2 to 7
 
 /**
- * The fifths that give a diatonic scale: from 4/7 of an octave up to, but not
- * including, 3/5. At 3/5 (5-EDO, 720¢) the diatonic semitone is zero and the
- * scale has collapsed to five notes, so there is no seven-note scale for
- * Xentonal to build, and every tuning sent to the board needs one. Every
- * tuning must pass `tuningError` before it reaches either library.
+ * The generator: the interval that, stacked, makes the scale. Either exactly
+ * `steps` of `edo` equal parts of the period (31-EDO's fifth is 18\31), or a
+ * width in cents. Anywhere strictly between 0 and the period: g and the period
+ * less g give the same scale (Xentonal turns the one into the other), so the
+ * ruler offers both halves.
  */
-export const FIFTH_MIN = 4800 / 7; // 685.714…
-export const FIFTH_MAX = 720; // exclusive
-/**
- * The widest fifth the controls offer. Just under 720¢ the diatonic semitone is
- * thinner than Xentonal's float32 can resolve (it gives out at about 719.9988¢,
- * a semitone of 0.006¢), so the controls stop at a round number short of it.
- */
-export const FIFTH_LARGEST = 719.99;
+export type Generator =
+  | { kind: "edo"; steps: number; edo: number }
+  | { kind: "cents"; cents: number };
 
-export const DEFAULT_TUNING: Tuning = { kind: "edo", edo: 31 };
+/**
+ * A tuning and the scale it is heard through: a period, a generator, and a
+ * depth, which is how far down Xentonal's descent the scale is taken (each step
+ * down splits the larger step, so the scale grows: 2, 3, 5, 7, 12 notes … for a
+ * fifth). The diatonic is depth 4. Past where the scale becomes equal-stepped
+ * there is nothing further, so a depth beyond that plays as that last one (see
+ * `effectiveDepth`) and is kept, so a generator moved back finds it again.
+ */
+export interface Tuning {
+  period: Period;
+  generator: Generator;
+  depth: number;
+}
+
+export const OCTAVE: Period = { kind: "ratio", ratio: 2 };
+
+/** The deepest Xentonal goes, and so the deepest a tuning may ask for. */
+export { MAX_DEPTH };
+
+/** The periods offered: the octave, equal parts of it, then wider ratios. */
+export const PERIODS: readonly Period[] = [
+  OCTAVE,
+  ...[2, 3, 4, 5, 6, 7].map((parts) => ({ kind: "division" as const, parts })),
+  ...[3, 4, 5, 6, 7, 8].map((ratio) => ({ kind: "ratio" as const, ratio })),
+];
+
+/** The depth at which a fifth gives the diatonic, 5L 2s. */
+export const DIATONIC_DEPTH = 4;
+
+export function isOctave(p: Period): boolean {
+  return p.kind === "ratio" && p.ratio === 2;
+}
+
+export function samePeriod(a: Period, b: Period): boolean {
+  return a.kind === b.kind && (a.kind === "ratio" ? a.ratio === (b as typeof a).ratio : a.parts === (b as typeof a).parts);
+}
+
+/** A period's width in cents. */
+export function periodCents(p: Period): number {
+  return p.kind === "ratio" ? 1200 * Math.log2(p.ratio) : 1200 / p.parts;
+}
+
+/** A short name for a period: "2/1", "1\3 of 2/1", "3/1". */
+export function periodName(p: Period): string {
+  return p.kind === "ratio" ? `${p.ratio}/1` : `1\\${p.parts} of 2/1`;
+}
 
 /** Steps of `edo` in its best fifth. The rounding here is the whole algorithm. */
 function fifthStepsOf(edo: number): number {
   return Math.round(Math.log2(1.5) * edo);
 }
 
-/** The one number a tuning reduces to. */
-export function fifthCents(t: Tuning): number {
-  return t.kind === "edo" ? (fifthStepsOf(t.edo) * 1200) / t.edo : t.cents;
+/** An EDO of the octave, with its best fifth as generator, at the diatonic depth. */
+export function edoTuning(edo: number): Tuning {
+  return { period: OCTAVE, generator: { kind: "edo", steps: fifthStepsOf(edo), edo }, depth: DIATONIC_DEPTH };
 }
 
-/** EDOs whose best fifth is diatonic, i.e. the ones meantonal will accept. */
+/** A fifth of the octave in cents, at the diatonic depth. */
+export function fifthTuning(cents: number): Tuning {
+  return { period: OCTAVE, generator: { kind: "cents", cents }, depth: DIATONIC_DEPTH };
+}
+
+export const DEFAULT_TUNING: Tuning = edoTuning(31);
+
+/** The generator as given, in cents (not turned into its larger half). */
+export function generatorCents(t: Tuning): number {
+  const p = periodCents(t.period);
+  return t.generator.kind === "edo" ? (t.generator.steps * p) / t.generator.edo : t.generator.cents;
+}
+
+/**
+ * The generator as Xentonal uses it, the larger of g and the period less g,
+ * scaled to an octave: the fifth, for a meantone tuning. What the colours that
+ * are worked out from a tuning go by.
+ */
+export function fifthCents(t: Tuning): number {
+  const p = periodCents(t.period);
+  const g = generatorCents(t);
+  return (Math.max(g, p - g) * 1200) / p;
+}
+
+/** EDOs whose best fifth is diatonic: 4\7 of the octave up to, not including, 3\5. */
+export const FIFTH_MIN = 4800 / 7; // 685.714…
+export const FIFTH_MAX = 720;
 export const VALID_EDOS: readonly number[] = (() => {
   const out: number[] = [];
   for (let edo = 5; edo <= 96; edo++) {
@@ -242,40 +304,51 @@ const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
  * The smaller EDO that `edo`'s chain of fifths actually walks, or `edo` itself
  * when the chain reaches every step.
  *
- * Every pitch here is a stack of fifths and octaves, so an EDO whose fifth
+ * Every pitch here is a stack of generators and periods, so an EDO whose fifth
  * shares a factor with its size only ever lands on a fraction of its steps:
  * 24-EDO's fifth is 14 steps, which is 12-EDO's 7 doubled, so its quarter tones
- * are unreachable and it plays as 12-EDO. That is a limit of mapping with
- * integer coordinates over a fifth-generated basis, not of the tuning.
+ * are unreachable and it plays as 12-EDO.
  */
 export function effectiveEdo(edo: number): number {
   return edo / gcd(fifthStepsOf(edo), edo);
 }
 
 /**
- * The EDOs offered for selection: the valid ones the keys can play in full.
- *
- * Narrower than `VALID_EDOS` on purpose. The rest still load and sound — a
- * stored preset in 24-EDO keeps working, as 12 — they are just not offered,
- * because picking one would not give what its name promises. Being a multiple
- * of a smaller EDO is not the test: 50 is a multiple of 5 and 10, but its fifth
- * is 29 steps, which reaches all fifty.
+ * The EDO buttons: octave EDOs with a diatonic fifth that reaches all their
+ * steps. The rest still load and sound — a stored preset in 24-EDO keeps
+ * working, as 12 — they are just not offered.
  */
 export const SELECTABLE_EDOS: readonly number[] = VALID_EDOS.filter(
   (edo) => effectiveEdo(edo) === edo,
 );
 
+/** The largest EDO a generator may be given in: the board's own limit (xtmap.h). */
+export const EDO_LIMIT = 10000;
+
 /**
- * The EDO a tuning plays as, or null if it is not one.
- *
- * A fifth typed or dragged to exactly an offered EDO's counts as that EDO —
- * the tuning row lights the same button for it. An EDO whose fifth cannot reach
- * all its steps plays as the smaller one it does reach (24 as 12).
+ * A stored tuning in the current shape. Presets from before periods and depths
+ * held `{ kind: "edo", edo }` or `{ kind: "fifth", cents }`, which are a fifth
+ * of the octave at the diatonic depth. Anything unreadable is the default.
+ * Fields are only coerced here; `tuningError` judges them.
  */
-export function edoOf(t: Tuning): number | null {
-  if (tuningError(t) !== null) return null;
-  if (t.kind === "edo") return effectiveEdo(t.edo);
-  return SELECTABLE_EDOS.find((e) => Math.abs(fifthCents({ kind: "edo", edo: e }) - t.cents) < 0.0005) ?? null;
+export function normaliseTuning(raw: any): Tuning {
+  if (!raw || typeof raw !== "object") return DEFAULT_TUNING;
+  if (raw.kind === "edo" && Number.isFinite(raw.edo)) return edoTuning(Number(raw.edo));
+  if (raw.kind === "fifth" && Number.isFinite(raw.cents)) return fifthTuning(Number(raw.cents));
+  const per = raw.period;
+  const period: Period | null =
+    per?.kind === "ratio" && Number.isFinite(per.ratio) ? { kind: "ratio", ratio: Number(per.ratio) }
+    : per?.kind === "division" && Number.isFinite(per.parts) ? { kind: "division", parts: Number(per.parts) }
+    : null;
+  const gen = raw.generator;
+  const generator: Generator | null =
+    gen?.kind === "edo" && Number.isFinite(gen.steps) && Number.isFinite(gen.edo)
+      ? { kind: "edo", steps: Number(gen.steps), edo: Number(gen.edo) }
+    : gen?.kind === "cents" && Number.isFinite(gen.cents) ? { kind: "cents", cents: Number(gen.cents) }
+    : null;
+  if (period === null || generator === null) return DEFAULT_TUNING;
+  const depth = Number.isFinite(raw.depth) ? Number(raw.depth) : DIATONIC_DEPTH;
+  return { period, generator, depth };
 }
 
 /**
@@ -285,59 +358,100 @@ export function edoOf(t: Tuning): number | null {
  * field surfaces as a message rather than an exception inside a `$derived`.
  */
 export function tuningError(t: Tuning): string | null {
-  if (t.kind === "edo") {
-    if (!Number.isInteger(t.edo) || t.edo < 5) return "EDO must be a whole number of 5 or more.";
-    if (!VALID_EDOS.includes(t.edo)) {
-      return `${t.edo}-EDO has no diatonic fifth, so it has no Bosanquet or Wicki-Hayden layout.`;
+  const per = t.period;
+  if (per.kind === "ratio" ? !(Number.isInteger(per.ratio) && per.ratio >= 2 && per.ratio <= 8)
+                           : !(Number.isInteger(per.parts) && per.parts >= 2 && per.parts <= 7)) {
+    return "The period must be 2/1 to 8/1, or 1\\2 to 1\\7 of the octave.";
+  }
+  const g = t.generator;
+  if (g.kind === "edo") {
+    if (!Number.isInteger(g.edo) || g.edo < 2 || g.edo > EDO_LIMIT) {
+      return `An EDO must be a whole number from 2 to ${EDO_LIMIT}.`;
     }
-    return null;
+    if (!Number.isInteger(g.steps) || g.steps <= 0 || g.steps >= g.edo) {
+      return `The generator must be a whole number of steps between 0 and ${g.edo}.`;
+    }
+  } else {
+    const p = periodCents(per);
+    if (!Number.isFinite(g.cents)) return "Enter a generator in cents.";
+    if (!(g.cents > 0 && g.cents < p)) return `The generator must be between 0 and ${p.toFixed(3)}¢, the period.`;
   }
-  if (!Number.isFinite(t.cents)) return "Enter a fifth in cents.";
-  if (t.cents < FIFTH_MIN || t.cents >= FIFTH_MAX) {
-    return `A fifth must be at least ${FIFTH_MIN.toFixed(3)}¢ and under ${FIFTH_MAX}¢ to give a diatonic scale.`;
+  if (!Number.isInteger(t.depth) || t.depth < 0 || t.depth > MAX_DEPTH) {
+    return `The depth must be a whole number from 0 to ${MAX_DEPTH}.`;
   }
-  // In range, but so close to 720¢ that Xentonal, in float32, cannot tell the
-  // semitone from nothing (see FIFTH_LARGEST). Asked of Xentonal directly, so
-  // the limit is its own rather than a copy of it.
-  const xt = XtTuning.fromCents(1200, t.cents);
-  if (xt === null || diatonicMos(xt) === null) {
-    return `A fifth this close to ${FIFTH_MAX}¢ leaves too small a semitone to lay out; the widest is ${FIFTH_LARGEST}¢.`;
-  }
+  if (xtTuningOf(t) === null) return "Xentonal can't make a tuning of this generator.";
   return null;
 }
 
 /**
- * Why this tuning is usable but strange on this board, or null if it is not.
- *
- * A legal tuning, called out because of what it does to a hex layout.
+ * The EDO of the octave a tuning plays as, and its generator in steps of it,
+ * or null if it is not one. A generator in cents within half a millicent of an
+ * offered EDO's fifth counts as that EDO — the tuning row lights the same
+ * button for it. An EDO whose generator cannot reach all its steps plays as
+ * the smaller one it does reach (24 as 12).
  */
-export function tuningWarning(t: Tuning): string | null {
-  const fifth = fifthCents(t);
-  // In the (w, h) basis a diatonic semitone is (0, 1) and a whole tone is
-  // (1, 0), so cents(w,h) = fifth·(2w − 5h) + 1200·(3h − w) gives both. They
-  // coincide at the bottom of the legal range, 4800/7 = 685.714¢ (7-EDO).
-  const semitone = 3600 - 5 * fifth;
-  const wholeTone = 2 * fifth - 1200;
-  if (Math.abs(semitone - wholeTone) < 1e-9) {
-    return "Whole tone and diatonic semitone are the same width in this tuning, so the layout loses its diatonic shape.";
+export function edoOfTuning(t: Tuning): { edo: number; steps: number } | null {
+  if (tuningError(t) !== null || !isOctave(t.period)) return null;
+  const g = t.generator;
+  if (g.kind === "edo") {
+    const d = gcd(g.steps, g.edo);
+    const edo = g.edo / d, steps = g.steps / d;
+    return { edo, steps: Math.max(steps, edo - steps) };
   }
-  return null;
+  const f = fifthCents(t);
+  const edo = SELECTABLE_EDOS.find((e) => Math.abs((fifthStepsOf(e) * 1200) / e - f) < 0.0005);
+  return edo === undefined ? null : { edo, steps: fifthStepsOf(edo) };
+}
+
+/** The EDO of the octave a tuning plays as, or null. See `edoOfTuning`. */
+export function edoOf(t: Tuning): number | null {
+  return edoOfTuning(t)?.edo ?? null;
+}
+
+/**
+ * Whether the scale is seven notes to an octave, which is what the parts of
+ * the app that still speak diatonic (letter landmarks, wrapping colour rows to
+ * an EDO) can describe. Note names are meantonal's in any tuning for now.
+ */
+export function hasDiatonicLetters(t: Tuning): boolean {
+  if (!isOctave(t.period)) return false;
+  return scaleOf(t)?.notes === 7;
+}
+
+/**
+ * "5L 2s", or "12 notes, equal" where the steps are all one size. Depth 0, the
+ * period alone, is "1 note" (Xentonal's 1L 0s).
+ */
+export function scaleSignature(mos: Mos): string {
+  if (mos.notes === 1) return "1 note";
+  const s = mos.signature;
+  return s ? `${s.large}L ${s.small}s` : `${mos.notes} notes, equal`;
 }
 
 export function tuningLabel(t: Tuning): string {
-  const fifth = fifthCents(t);
-  return t.kind === "edo"
-    ? `${t.edo}-EDO · fifth ${fifth.toFixed(3)}¢`
-    : `fifth ${fifth.toFixed(3)}¢`;
+  const parts: string[] = [];
+  if (!isOctave(t.period)) parts.push(`period ${periodName(t.period)}`);
+  const g = t.generator;
+  const cents = `${generatorCents(t).toFixed(3)}¢`;
+  if (g.kind === "edo" && isOctave(t.period) && g.steps === fifthStepsOf(g.edo)) {
+    parts.push(`${g.edo}-EDO · fifth ${cents}`);
+  } else {
+    parts.push(g.kind === "edo" ? `generator ${g.steps}\\${g.edo} (${cents})` : `generator ${cents}`);
+  }
+  const mos = scaleOf(t);
+  if (mos && !(isOctave(t.period) && mos.notes === 7 && mos.depth === DIATONIC_DEPTH)) parts.push(scaleSignature(mos));
+  return parts.join(" · ");
 }
 
 // --- Xentonal --------------------------------------------------------------
 //
-// Xentonal writes a pitch as (p, g): p octaves plus g fifths above its
+// Xentonal writes a pitch as (p, g): p periods plus g generators above its
 // reference, which is F (the start of the chain of fifths) in octave 4. A
 // meantonal pitch converts by its (w, h) offset from F4: a whole tone is two
-// fifths up and an octave down, and a diatonic semitone three octaves up and
-// five fifths down.
+// generators up and a period down, and a diatonic semitone three periods up and
+// five generators down. In a meantone tuning those are octaves and fifths; in
+// any other they are the same moves along the chain, so a layout written as
+// whole tones and semitones still lays out every pitch of any tuning.
 
 /** F4 in meantonal's (w, h): Xentonal's reference pitch. */
 const XT_REFERENCE = { w: 27, h: 11 };
@@ -353,33 +467,54 @@ export function xtPitch(p: { w: number; h: number }): XtPitch {
   return new XtPitch(i.p, i.g);
 }
 
+/** Xentonal's tuning, unchecked: the period, and the generator exactly or in cents. */
+function xtTuningOf(t: Tuning): XtTuning | null {
+  const p = periodCents(t.period);
+  const g = t.generator;
+  try {
+    return g.kind === "edo" ? XtTuning.fromEdo(g.steps, g.edo, p) : XtTuning.fromCents(p, g.cents);
+  } catch {
+    return null; // a non-integer or non-finite field: tuningError says which
+  }
+}
+
 /** The tuning as Xentonal has it, or null for one `tuningError` rejects. */
 export function xtTuning(t: Tuning): XtTuning | null {
-  if (tuningError(t) !== null) return null;
-  return t.kind === "edo" ? XtTuning.fromEdo(fifthStepsOf(t.edo), t.edo) : XtTuning.fromCents(1200, t.cents);
+  return tuningError(t) === null ? xtTuningOf(t) : null;
 }
 
 /**
- * The diatonic scale of a tuning: the depth of Xentonal's descent with seven
- * notes, where the steps are the whole tone and the diatonic semitone. Every
- * legal tuning has one (see `FIFTH_MAX`).
+ * The depth the scale is actually taken at: the one asked for, or where the
+ * descent stops if that comes first (the scale is then equal-stepped, and goes
+ * no further).
  */
-export function diatonicMos(t: XtTuning): Mos | null {
-  for (let depth = 0; depth <= MAX_DEPTH; depth++) {
-    const m = Mos.fromTuning(t, depth);
-    if (m === null || m.notes > 7) return null;
-    if (m.notes === 7) return m;
-  }
-  return null;
+export function effectiveDepth(t: Tuning): number | null {
+  const xt = xtTuning(t);
+  if (xt === null) return null;
+  return Math.min(t.depth, Mos.haltDepth(xt) ?? MAX_DEPTH);
+}
+
+/** The deepest the scale goes: where the descent stops, or Xentonal's limit. */
+export function deepestDepth(t: Tuning): number | null {
+  const xt = xtTuning(t);
+  return xt === null ? null : (Mos.haltDepth(xt) ?? MAX_DEPTH);
+}
+
+/** The scale a tuning is heard through, at its effective depth. */
+export function scaleOf(t: Tuning): Mos | null {
+  const xt = xtTuning(t);
+  const depth = effectiveDepth(t);
+  return xt === null || depth === null ? null : Mos.fromTuning(xt, depth);
 }
 
 /**
- * MIDI cents of Xentonal's reference, F4, with every C on a 12-TET C: a fourth
- * above C4 (6000¢). Doubles, for display; what the board is sent is rounded
- * to a float32 by `referenceCents`.
+ * MIDI cents of Xentonal's reference, F4, with every C on a 12-TET C. C4 is a
+ * generator up and a period down from F4, so F4 sits that far above 6000¢:
+ * a fourth in a meantone tuning. Doubles, for display; what the board is sent
+ * is rounded to a float32 by `referenceCents`.
  */
 function referenceUnshifted(t: XtTuning): number {
-  return 7200 - t.generator;
+  return 6000 + t.period - t.generator;
 }
 
 /** Where a pitch falls in MIDI note numbers with every C on a 12-TET C. */
@@ -672,7 +807,7 @@ export function xtGeometry(g: Pick<PitchGenerator, "tuning" | "layout" | "rotati
 
   let out: XtGeometry | null = null;
   const tuning = xtTuning(g.tuning);
-  const mos = tuning && diatonicMos(tuning);
+  const mos = tuning && scaleOf(g.tuning);
   if (tuning && mos) {
     const m = layoutMatrix(g as PitchGenerator);
     const s1 = mos.toSteps(xtInterval(m.m00, m.m10));
@@ -716,6 +851,40 @@ export function keyMidi(g: PitchGenerator, x: number, y: number): MidiPitch | nu
 /** Bytes of the geometry block both `X` and `Y` start with (Core/Inc/xtmap.h). */
 export const XT_GEOMETRY_LEN = 38;
 
+/** The board's bounds on a geometry block (Core/Inc/xtmap.h). */
+const BOARD_LIMITS = { keyVec: 64, stepVec: 4096, anchor: 4096, depth: MAX_DEPTH, edo: EDO_LIMIT };
+
+/**
+ * Why the board would refuse this geometry, or null if it takes it. Only a deep
+ * scale of a tuning in cents comes near: its step vectors grow with depth.
+ */
+export function geometryBoardError(geo: XtGeometry): string | null {
+  const { layout, tuning } = geo;
+  const k = layout.keys, v = layout.steps;
+  const within = (lim: number, ...n: number[]) => n.every((x) => Math.abs(x) <= lim);
+  if (!within(BOARD_LIMITS.stepVec, v.m00, v.m01, v.m10, v.m11)) {
+    return "The scale is too deep for the board to lay out: its steps per key exceed what a frame carries.";
+  }
+  if (!within(BOARD_LIMITS.keyVec, k.m00, k.m01, k.m10, k.m11) ||
+      !within(BOARD_LIMITS.anchor, layout.anchorKey.x, layout.anchorKey.y, layout.anchorPitch.p, layout.anchorPitch.g) ||
+      layout.depth > BOARD_LIMITS.depth || tuning.edo > BOARD_LIMITS.edo) {
+    return "The board can't take this layout: a value is past what a frame carries.";
+  }
+  return null;
+}
+
+/**
+ * Why the keys can't be worked out, or the board can't be sent them, or null.
+ * Covers a bad tuning, a layout Xentonal refuses, and the board's bounds.
+ */
+export function pitchMapError(g: PitchGenerator): string | null {
+  const err = tuningError(g.tuning);
+  if (err) return err;
+  const geo = xtGeometry(g);
+  if (geo === null) return "Xentonal can't lay this tuning out on the keys at this depth.";
+  return geometryBoardError(geo);
+}
+
 /**
  * Writes the geometry block at `at`: the tuning, the depth, the key and step
  * vectors (columns), and the anchor key and pitch. Little-endian; the floats as
@@ -746,7 +915,7 @@ export const PITCH_FRAME_LEN = 43; // 'X' + 42 payload bytes
 export function pitchFrame(m: PitchMap): Uint8Array | null {
   const g = m.generator;
   const geo = xtGeometry(g);
-  if (geo === null) return null;
+  if (geo === null || geometryBoardError(geo) !== null) return null;
   const frame = new Uint8Array(PITCH_FRAME_LEN);
   frame[0] = 0x58; // 'X'
   const dv = new DataView(frame.buffer);

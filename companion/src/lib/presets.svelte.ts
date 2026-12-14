@@ -21,6 +21,7 @@ import {
   DEFAULT_PITCH_GENERATOR,
   LAYOUTS,
   fifthCents,
+  normaliseTuning,
   tuningError,
   REFERENCE_HZ_MAX,
   REFERENCE_HZ_MIN,
@@ -251,12 +252,7 @@ function normalisePitch(raw: any): PitchMap {
   const g = raw.generator;
   if (g && typeof g === "object") {
     const layout = g.layout in LAYOUTS ? g.layout : DEFAULT_PITCH_GENERATOR.layout;
-    const tuning =
-      g.tuning?.kind === "fifth" && Number.isFinite(g.tuning.cents)
-        ? { kind: "fifth" as const, cents: Number(g.tuning.cents) }
-        : g.tuning?.kind === "edo" && Number.isFinite(g.tuning.edo)
-          ? { kind: "edo" as const, edo: Number(g.tuning.edo) }
-          : DEFAULT_PITCH_GENERATOR.tuning;
+    const tuning = normaliseTuning(g.tuning);
     const key = Array.isArray(g.anchorKey) ? g.anchorKey.map(Number) : null;
     m.generator = {
       layout,

@@ -28,9 +28,9 @@ import { fileURLToPath } from "node:url";
 
 import {
   SELECTABLE_EDOS, FIFTH_MIN, DEFAULT_PITCH_GENERATOR, defaultPitchMap,
-  pitchFrame, keyCents, keyMidi, edoOf,
+  pitchFrame, keyCents, keyMidi, edoTuning, fifthTuning, OCTAVE, MAX_DEPTH,
 } from "../src/lib/tuning.ts";
-import { colourFrame, defaultGenerator, generateColorAt } from "../src/lib/colorMaps.ts";
+import { colourFrame, defaultGenerator, generateColorAt, wrapEdoOf } from "../src/lib/colorMaps.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -156,12 +156,26 @@ function firstDiff(a, b, r, width) {
 // --- The cases ------------------------------------------------------------------
 
 const TUNINGS = [
-  ...SELECTABLE_EDOS.map((edo) => ({ kind: "edo", edo })),
-  { kind: "edo", edo: 24 }, { kind: "edo", edo: 72 },          // offered only by import
-  { kind: "fifth", cents: 696.5784285 },                        // 1/4-comma
-  { kind: "fifth", cents: 697.6476 },                           // 1/6-comma
-  { kind: "fifth", cents: 700 },
-  { kind: "fifth", cents: FIFTH_MIN }, { kind: "fifth", cents: 719.99 },
+  ...SELECTABLE_EDOS.map((edo) => (edoTuning(edo))),
+  edoTuning(24), edoTuning(72),          // offered only by import
+  fifthTuning(696.5784285),                        // 1/4-comma
+  fifthTuning(697.6476),                           // 1/6-comma
+  fifthTuning(700),
+  fifthTuning(FIFTH_MIN), fifthTuning(719.99), fifthTuning(720),
+  fifthTuning(500),                                // a fourth: Xentonal takes the fifth
+  // Other depths of meantone: fewer notes, and more.
+  ...[0, 1, 2, 3, 5, 6].map((depth) => ({ ...fifthTuning(696.5784285), depth })),
+  { ...edoTuning(31), depth: 7 }, { ...edoTuning(12), depth: MAX_DEPTH }, // past the halt
+  { ...fifthTuning(700.4), depth: 9 },
+  // Other periods, generators and depths.
+  { period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 440 }, depth: 5 },
+  { period: { kind: "ratio", ratio: 3 }, generator: { kind: "edo", steps: 3, edo: 13 }, depth: 4 },
+  { period: { kind: "ratio", ratio: 8 }, generator: { kind: "edo", steps: 7, edo: 13 }, depth: 6 },
+  { period: { kind: "ratio", ratio: 5 }, generator: { kind: "cents", cents: 2400 }, depth: 3 },
+  { period: { kind: "division", parts: 2 }, generator: { kind: "cents", cents: 105 }, depth: 4 },
+  { period: { kind: "division", parts: 7 }, generator: { kind: "edo", steps: 2, edo: 5 }, depth: 2 },
+  { period: OCTAVE, generator: { kind: "cents", cents: 234.5 }, depth: 6 },   // slendric
+  { period: OCTAVE, generator: { kind: "edo", steps: 11, edo: 41 }, depth: 5 },
 ];
 const LAYOUTS = ["bosanquet", "wicki-hayden", "harmonic-table"];
 const PLACEMENTS = [
@@ -200,7 +214,7 @@ for (const tuning of TUNINGS) for (const layout of LAYOUTS) for (let rotation = 
         const cf = colourFrame(cg, g);
         if (cf === null) {
           // Only a wrap can make a scheme too big for one frame.
-          ok(cg.wrapEdo && edoOf(tuning) !== null,
+          ok(cg.wrapEdo && wrapEdoOf(tuning) !== null,
              `${JSON.stringify(tuning)} ${layout} ${cg.scheme}: the app builds a Y frame`);
           continue;
         }

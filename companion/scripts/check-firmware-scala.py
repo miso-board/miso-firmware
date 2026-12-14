@@ -52,13 +52,13 @@ const { readFileSync } = await import("node:fs");
 const { pathToFileURL } = await import("node:url");
 const lib = (f) => pathToFileURL(`${process.argv[3]}/src/lib/${f}`).href;
 const { scalaMap, scalaNote, outputFrame } = await import(lib("scala.ts"));
-const { defaultPitchMap } = await import(lib("tuning.ts"));
+const { defaultPitchMap, normaliseTuning } = await import(lib("tuning.ts"));
 const { LED_POS } = await import(lib("layout.ts"));
 const { configs, boards } = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const hex2 = (n) => n.toString(16).padStart(2, "0");
 const out = [];
 configs.forEach((cfg, i) => {
-  const g = { ...defaultPitchMap().generator, ...cfg };
+  const g = { ...defaultPitchMap().generator, ...cfg, tuning: normaliseTuning(cfg.tuning) };
   const map = scalaMap(g);
   out.push(`FRAME ${i} ` + [...outputFrame(map).slice(1)].map(hex2).join(""));
   for (let b = 0; b < boards; b++) for (const [lx, ly] of LED_POS) {
@@ -134,6 +134,8 @@ def configs() -> list[dict]:
         for layout in ("bosanquet", "wicki-hayden", "harmonic-table"):
             for rotation in range(6):
                 for note, key in (("D4", [3, 3]), ("C1", [0, 6])):
+                    # The pre-period shape, which normaliseTuning reads as edo at the
+                    # diatonic depth.
                     out.append({"tuning": {"kind": "edo", "edo": edo}, "layout": layout,
                                 "rotation": rotation, "anchorNote": note, "anchorKey": key})
     return out

@@ -1,49 +1,56 @@
 <script lang="ts">
-  // The tuning: how wide the fifth is, and where concert pitch sits.
+  // The tuning: a period, a generator, how deep a scale to hear it through,
+  // and where concert pitch sits.
   //
-  // One number, three ways to set it, and no modes between them. The EDO
-  // buttons, the list of other EDOs, the ruler and the cents box all show the
-  // same fifth and all write it, so whichever was touched last, the others
-  // follow: drag the ruler onto 31-EDO's fifth and the 31 button lights up.
+  // The generator has three ways to set it and no modes between them. The EDO
+  // buttons, the ruler and the cents box all show the same generator and all
+  // write it, so whichever was touched last, the others follow: drag the ruler
+  // onto 31-EDO's fifth and the 31 button lights up. The EDO buttons are EDOs
+  // of the octave, so they are offered only when the period is 2/1.
   //
   // The layout is chosen separately (LayoutPicker), below this — a tuning comes
   // first, because a layout only says which interval each direction is, and the
   // tuning is what makes those intervals a size.
 
   import {
-    SELECTABLE_EDOS, FIFTH_MIN, FIFTH_LARGEST, DEFAULT_REFERENCE,
+    SELECTABLE_EDOS, PERIODS, DEFAULT_REFERENCE, OCTAVE,
     REFERENCE_HZ_MIN, REFERENCE_HZ_MAX,
-    fifthCents, tuningError, tuningWarning, effectiveEdo, referenceOf, referenceError,
-    referenceOffsetCents,
-    type Tuning,
+    effectiveEdo, edoOfTuning, effectiveDepth, deepestDepth, generatorCents, isOctave,
+    periodCents, periodName, pitchMapError, referenceOf, referenceError, referenceOffsetCents,
+    samePeriod, scaleOf, scaleSignature, tuningError,
+    type Period, type Tuning,
   } from "../lib/tuning";
   import {
     activePreset, updatePitchGenerator,
   } from "../lib/presets.svelte";
-  import { ui } from "../lib/ui.svelte";
-  import FifthRuler from "./FifthRuler.svelte";
+  import GeneratorRuler from "./GeneratorRuler.svelte";
 
   // The tunings worth a button of their own, from the narrowest fifth to the
   // widest — which is also left to right along the ruler underneath.
   const FEATURED_EDOS = [7, 26, 19, 31, 12, 53, 41, 17, 22] as const;
   const OTHER_EDOS = SELECTABLE_EDOS.filter((e) => !(FEATURED_EDOS as readonly number[]).includes(e));
-  const edoFifth = (edo: number) => fifthCents({ kind: "edo", edo });
+  const fifthSteps = (edo: number) => Math.round(Math.log2(1.5) * edo);
+  const edoFifth = (edo: number) => (fifthSteps(edo) * 1200) / edo;
   const RULER_MARKS = FEATURED_EDOS.map((edo) => ({ cents: edoFifth(edo), label: String(edo) }));
 
   const gen = $derived(activePreset().pitch.generator);
-  const fifth = $derived(fifthCents(gen.tuning));
-  const error = $derived(tuningError(gen.tuning));
-  const warning = $derived(tuningWarning(gen.tuning));
+  const tuning = $derived(gen.tuning);
+  const octave = $derived(isOctave(tuning.period));
+  const period = $derived(periodCents(tuning.period));
+  const generator = $derived(generatorCents(tuning));
+  const error = $derived(tuningError(tuning) ?? pitchMapError(gen));
+  const scale = $derived(scaleOf(tuning));
+  const depth = $derived(effectiveDepth(tuning));
+  const deepest = $derived(deepestDepth(tuning));
 
   /**
-   * The EDO this fifth is, if it is one. Asked of the fifth rather than of how
-   * it was set, so the ruler and the cents box light the buttons too. Half a
-   * millicent is the finest the ruler and the box can say, and the wire carries
-   * whole millicents, so anything closer is the same tuning.
+   * The EDO this generator is the best fifth of, if it is one. Asked of the
+   * generator rather than of how it was set, so the ruler and the cents box
+   * light the buttons too.
    */
   const matchedEdo = $derived.by<number | null>(() => {
-    if (gen.tuning.kind === "edo") return gen.tuning.edo;
-    return SELECTABLE_EDOS.find((e) => Math.abs(edoFifth(e) - fifth) < 0.0005) ?? null;
+    const e = edoOfTuning(tuning);
+    return e !== null && e.steps === fifthSteps(e.edo) ? e.edo : null;
   });
   const otherEdo = $derived(
     matchedEdo !== null && !(FEATURED_EDOS as readonly number[]).includes(matchedEdo) ? matchedEdo : null,
@@ -54,32 +61,57 @@
   // button, the ruler, a preset switch), but leave it alone while being typed.
   let lastSeeded = $state("");
   $effect(() => {
-    const v = fifth.toFixed(3);
+    const v = generator.toFixed(3);
     if (v !== lastSeeded) {
       lastSeeded = v;
       centsDraft = v;
     }
   });
 
-  function setTuning(t: Tuning) {
-    updatePitchGenerator({ tuning: t });
+  function setTuning(t: Partial<Tuning>) {
+    updatePitchGenerator({ tuning: { ...tuning, ...t } });
   }
 
-  function setFifth(cents: number) {
-    setTuning({ kind: "fifth", cents: Math.min(FIFTH_LARGEST, Math.max(FIFTH_MIN, cents)) });
+  /** An EDO of the octave, its best fifth as the generator; the depth stays. */
+  function setEdo(edo: number) {
+    setTuning({ period: OCTAVE, generator: { kind: "edo", steps: fifthSteps(edo), edo } });
+  }
+
+  /** A generator in cents, kept strictly inside the period. */
+  function setGenerator(cents: number) {
+    const hi = Math.floor(period * 1000 - 1) / 1000;
+    setTuning({ generator: { kind: "cents", cents: Math.min(hi, Math.max(0.001, cents)) } });
+  }
+
+  /**
+   * A new period, with the generator at the same fraction of it: an EDO
+   * generator is steps of the period already, and one in cents is scaled.
+   */
+  function setPeriod(p: Period) {
+    if (samePeriod(p, tuning.period)) return;
+    const g = tuning.generator;
+    const scaled = g.kind === "edo" ? g
+      : { kind: "cents" as const, cents: Math.round(((g.cents * periodCents(p)) / period) * 1000) / 1000 };
+    setTuning({ period: p, generator: scaled });
   }
 
   function commitCents(raw: string) {
     const v = Number(raw);
-    if (Number.isFinite(v)) setFifth(v);
-    else centsDraft = fifth.toFixed(3);
+    if (Number.isFinite(v)) setGenerator(v);
+    else centsDraft = generator.toFixed(3);
+  }
+
+  /** One step shallower or deeper than the scale heard, not the depth stored. */
+  function stepDepth(dir: -1 | 1) {
+    if (depth === null) return;
+    setTuning({ depth: depth + dir });
   }
 
   // --- concert pitch ---
 
   const reference = $derived(referenceOf(gen));
   const refError = $derived(referenceError(reference));
-  const refOffset = $derived(error ? 0 : referenceOffsetCents(gen.tuning, reference));
+  const refOffset = $derived(tuningError(tuning) ? 0 : referenceOffsetCents(tuning, reference));
 
   let hzDraft = $state("");
   let lastHz = $state("");
@@ -116,11 +148,57 @@
     Tuning
   </h2>
   <p class="m-0 mb-3 text-xs" style="color: var(--text-dim)">
-    A tuning is one number — the width of its fifth. Pick an equal division of the octave, or set
-    the fifth directly on the ruler; they are the same control.
+    A tuning is a period and a generator: stack generators, fold them into the period, and you
+    have a scale. Pick an equal division of the octave for a fifth, or set the generator directly on
+    the ruler; they are the same control. Depth chooses which of the scales it makes you play.
   </p>
 
-  <div class="edos" role="radiogroup" aria-label="Equal division of the octave">
+  <div class="mb-3 flex flex-wrap items-end gap-x-6 gap-y-3">
+    <label class="field">
+      Period
+      <select
+        class="btn mono text-sm normal-case tracking-normal"
+        value={PERIODS.findIndex((p) => samePeriod(p, tuning.period))}
+        onchange={(e) => setPeriod(PERIODS[+e.currentTarget.value])}
+      >
+        {#each PERIODS as p, i}
+          <option value={i}>{periodName(p)} · {periodCents(p).toFixed(3)}¢</option>
+        {/each}
+      </select>
+    </label>
+
+    <div class="field">
+      Depth
+      <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
+        <button
+          class="btn"
+          aria-label="Shallower: a scale with fewer notes"
+          disabled={depth === null || depth <= 0}
+          onclick={() => stepDepth(-1)}
+        >−</button>
+        <span class="mono depth" aria-live="polite">
+          {#if depth !== null && scale}
+            {depth} · {scaleSignature(scale)}
+          {:else}
+            —
+          {/if}
+        </span>
+        <button
+          class="btn"
+          aria-label="Deeper: a scale with more notes"
+          disabled={depth === null || deepest === null || depth >= deepest}
+          onclick={() => stepDepth(1)}
+        >+</button>
+      </div>
+    </div>
+  </div>
+
+  <div
+    class="edos"
+    role="radiogroup"
+    aria-label="Equal division of the octave"
+    title={octave ? undefined : "EDO buttons are equal divisions of 2/1; choose 2/1 as the period to use them."}
+  >
     {#each FEATURED_EDOS as edo}
       {@const selected = matchedEdo === edo}
       <button
@@ -129,7 +207,8 @@
         role="radio"
         aria-checked={selected}
         aria-label="{edo}-EDO"
-        onclick={() => setTuning({ kind: "edo", edo })}
+        disabled={!octave}
+        onclick={() => setEdo(edo)}
       >
         <span class="n">{edo}</span>
         <span class="unit">EDO</span>
@@ -142,8 +221,9 @@
         class="btn"
         value={otherEdo ?? ""}
         aria-label="Other equal divisions of the octave"
+        disabled={!octave}
         onchange={(e) => {
-          if (e.currentTarget.value !== "") setTuning({ kind: "edo", edo: +e.currentTarget.value });
+          if (e.currentTarget.value !== "") setEdo(+e.currentTarget.value);
         }}
       >
         <option value="">choose…</option>
@@ -157,19 +237,19 @@
   </div>
 
   <div class="mt-3">
-    <FifthRuler value={fifth} marks={RULER_MARKS} onchange={setFifth} />
+    <GeneratorRuler value={generator} max={period} marks={octave ? RULER_MARKS : []} onchange={setGenerator} />
   </div>
 
   <div class="mt-3 flex flex-wrap items-end gap-x-6 gap-y-3">
     <label class="field">
-      Fifth in cents
+      Generator in cents
       <input
         class="btn mono text-sm normal-case tracking-normal"
         style="width: 112px"
         type="number"
         step="0.001"
-        min={FIFTH_MIN.toFixed(3)}
-        max={FIFTH_LARGEST}
+        min="0.001"
+        max={(Math.floor(period * 1000 - 1) / 1000).toFixed(3)}
         bind:value={centsDraft}
         onchange={() => commitCents(centsDraft)}
       />
@@ -217,8 +297,6 @@
     <p class="note" style="border-color: var(--crit); color: var(--crit)">
       {error} The last usable tuning is still in effect.
     </p>
-  {:else if warning}
-    <p class="note" style="border-color: var(--warn); color: var(--warn)">{warning}</p>
   {/if}
 
   {#if refError}
@@ -263,7 +341,9 @@
     padding: 8px 6px;
     cursor: pointer;
   }
-  .edo:hover { border-color: var(--accent-dim); }
+  .edo:hover:not(:disabled) { border-color: var(--accent-dim); }
+  .edo:disabled { opacity: 0.45; cursor: default; }
+  .depth { min-width: 9.5em; text-align: center; }
   .edo.selected { border-color: var(--accent); color: var(--text); }
   .edo .n { font-size: 24px; font-weight: 700; line-height: 1.1; color: var(--text); }
   .edo.selected .n { color: var(--accent); }

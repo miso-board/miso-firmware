@@ -16,7 +16,7 @@
 
 import { SPN } from "meantonal";
 import {
-  anchorVec, edoOf, fifthCents, hzAt, layoutMatrix, referenceOf, type PitchGenerator,
+  anchorVec, edoOfTuning, hzAt, layoutMatrix, referenceOf, type PitchGenerator,
 } from "./tuning";
 
 /** How each key's note is worked out in Scala mode. */
@@ -30,17 +30,21 @@ export interface ScalaMap {
 
 const C4 = SPN.toPitch("C4");
 
-/** Steps of an EDO in a whole tone and a diatonic semitone — the (w, h) basis. */
-function stepsPerAxis(edo: number): { w: number; h: number } {
-  const fifth = Math.round((fifthCents({ kind: "edo", edo }) * edo) / 1200);
+/**
+ * Steps of an EDO in a whole tone and a diatonic semitone — the (w, h) basis —
+ * for a generator of `fifth` steps: two generators less a period, and three
+ * periods less five generators.
+ */
+function stepsPerAxis(edo: number, fifth: number): { w: number; h: number } {
   return { w: 2 * fifth - edo, h: 3 * edo - 5 * fifth };
 }
 
 /** The Scala mapping for a pitch generator, or null when its tuning is not an EDO. */
 export function scalaMap(g: PitchGenerator): ScalaMap | null {
-  const edo = edoOf(g.tuning);
-  if (edo === null) return null;
-  const s = stepsPerAxis(edo);
+  const e = edoOfTuning(g.tuning);
+  if (e === null) return null;
+  const edo = e.edo;
+  const s = stepsPerAxis(edo, e.steps);
   const m = layoutMatrix(g);
   const anchor = anchorVec(g);
   return {

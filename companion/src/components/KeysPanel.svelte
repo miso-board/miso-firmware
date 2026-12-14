@@ -12,7 +12,7 @@
 
   import BoardView, { type ViewCell } from "./BoardView.svelte";
   import {
-    noteName, pitchOn, keyMidi, keyCents, hzOfMidiCents, tuningError,
+    noteName, pitchOn, keyMidi, keyCents, hzOfMidiCents,
   } from "../lib/tuning";
   import { colorAt } from "../lib/colorMaps";
   import { swatchStyle, ledColor } from "../lib/ledColor";
@@ -38,7 +38,9 @@
   const gen = $derived(pitch.generator);
   // An unusable tuning must not take the board away — colours can still be
   // painted — so it only blanks the pitch-derived labels and readouts.
-  const invalid = $derived(tuningError(gen.tuning) !== null);
+  // That includes a tuning Xentonal can't lay out at its depth (the Tuning
+  // panel says why). One only the board refuses still has its keys here.
+  const invalid = $derived(keyCents(gen, 0, 0) === null);
 
   interface Sounding {
     name: string;

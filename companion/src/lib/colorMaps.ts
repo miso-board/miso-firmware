@@ -17,8 +17,8 @@
 
 import { LED_POS, cellKey } from "./layout";
 import {
-  accidentalLabel, edoOf, xtGeometry, writeGeometry, XT_GEOMETRY_LEN,
-  type LayoutId, type PitchGenerator, type XtGeometry,
+  accidentalLabel, edoOf, hasDiatonicLetters, xtGeometry, writeGeometry, geometryBoardError, XT_GEOMETRY_LEN,
+  type LayoutId, type PitchGenerator, type Tuning, type XtGeometry,
 } from "./tuning";
 import { chainPartition, chainWrap } from "./xentonal/index.ts";
 import { parseHex, toHex } from "./ledColor";
@@ -340,10 +340,19 @@ export function edoWrap(period: number): {
   return { widths, accidentals, naturals: (flat > 0 ? 1 : 0) + k, origin: -(flat + 7 * k) };
 }
 
+/**
+ * The EDO a tuning's colour rows can be wrapped to, or null: an EDO of the
+ * octave, with a seven-note scale, since the wrap's window is laid out in rows
+ * of seven (see `edoWrap`).
+ */
+export function wrapEdoOf(t: Tuning): number | null {
+  return hasDiatonicLetters(t) ? edoOf(t) : null;
+}
+
 /** The EDO a generator wraps its colours to under a tuning, or null if it does not. */
 export function wrapPeriod(g: GeneratorParams, pitchGen?: Pick<PitchGenerator, "tuning">): number | null {
   if (g.scheme !== "accidental" || !g.wrapEdo || !pitchGen) return null;
-  return edoOf(pitchGen.tuning);
+  return wrapEdoOf(pitchGen.tuning);
 }
 
 /** A centre-first list mirrored about its first entry: [c₂, c₁, c₀, c₁, c₂]. */
@@ -490,8 +499,9 @@ export function colourScheme(generator: GeneratorParams, pitchGen: PitchGenerato
       anchorPartition: 0,
     };
   }
+  // Landmarks name letters of the diatonic, so a scale of any other size gets none.
   const common = {
-    lighten: lettersFromF(lightenMask(p, pitchGen.layout)),
+    lighten: hasDiatonicLetters(pitchGen.tuning) ? lettersFromF(lightenMask(p, pitchGen.layout)) : 0,
     lightenPct: Math.round(lightenPercent(p, pitchGen.layout)),
     brightness: Math.round(p.brightness),
   };
@@ -635,7 +645,7 @@ const fitsInt16 = (n: number) => Number.isInteger(n) && n >= -32768 && n <= 3276
  */
 export function colourFrame(generator: GeneratorParams, pitchGen: PitchGenerator): Uint8Array | null {
   const geo = xtGeometry(pitchGen);
-  if (geo === null) return null;
+  if (geo === null || geometryBoardError(geo) !== null) return null;
   const s = colourScheme(generator, pitchGen);
   const max = s.kind === "partitions" ? COLORGEN_PART_MAX : COLORGEN_PAL_MAX;
   if (s.colours.length < 1 || s.colours.length > max) return null;

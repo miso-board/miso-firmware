@@ -55,10 +55,12 @@ USB-connected board's own keys only.
 icons — each a 2×2 tiling of boards in that preset's own colours and layout —
 with *Create new* at the end, a bin on the selected one, and Save, Duplicate,
 Copy JSON, Import and Send to board beneath.
-Below that, in the order each depends on the last: the **tuning** (a row of
-common EDOs, a list of the rest, a ruler for the width of the fifth and a cents
-box, all showing and setting the same number, plus concert pitch as a note and
-a frequency); the **layout**, picked from live icons — 2×2 board tilings drawn in
+Below that, in the order each depends on the last: the **tuning** — a period
+(2/1, 1\2 to 1\7 of the octave, or 3/1 to 8/1), a generator (a row of common
+EDOs and a list of the rest, offered when the period is 2/1, plus a ruler over
+the whole period and a cents box, all showing and setting the same number), a
+depth with − and + that names the scale it gives ("5L 2s", "12 notes, equal"),
+and concert pitch as a note and a frequency; the **layout**, picked from live icons — 2×2 board tilings drawn in
 the preset's own colour rows — with the interval each direction makes, buttons to
 turn it in 60° steps, and the anchor note that places it on the keys;
 and the **colour rows**. Last, because it is used least, comes the keyboard
@@ -269,6 +271,30 @@ layer cannot be expressed in parameters, so it is rendered here and sent as a
 93-byte `L` frame per board, after the `Y`, so paint lands on top of the
 generated base.
 
+### Tunings
+
+A tuning (`Tuning` in `src/lib/tuning.ts`) is `{ period, generator, depth }`.
+The generator is exactly `steps\edo` of the period, or a width in cents, anywhere
+strictly inside the period: g and the period less g make the same scale, and
+Xentonal normalises one to the other. The depth is how far down Xentonal's
+descent the scale is taken (the diatonic is 4). A depth past where the descent
+stops — the scale is then equal-stepped — plays as that last depth
+(`effectiveDepth`) and is kept, so moving the generator back finds it again.
+Presets saved before periods and depths held `{ kind: "edo" }` or
+`{ kind: "fifth" }`; `normaliseTuning` reads them as a fifth of the octave at
+depth 4.
+
+Until the layout, colour and naming phases land, some parts stay diatonic: the
+layouts are still the meantone matrices, read as moves along any tuning's chain
+(they stay unimodular, so every key still has one pitch); note names are
+meantonal's; and letter landmarks and wrapping colour rows to an EDO apply only
+to a seven-note scale of the octave (`hasDiatonicLetters`, `wrapEdoOf`). Scala
+files need an EDO of the octave.
+
+A geometry past what a frame carries (`geometryBoardError`: key vectors past
+±64, steps per key past ±4096, and so on, as `xtmap.h` bounds them) is refused
+with a reason rather than sent; no tuning on offer has been found to reach it.
+
 `colourFrame` in `src/lib/colorMaps.ts` is the one place that folds a colour
 scheme into wire bytes. The `Y` frame starts with the same geometry as `X` —
 tuning, MOS, key and step vectors, anchor — so changing the tuning, layout or
@@ -309,8 +335,8 @@ languages and a wire format:
 | Command | What it proves |
 |---------|----------------|
 | `npm run check` | `svelte-check`: types across the app |
-| `npm run check:tuning` | that Xentonal, which computes, says what meantonal, which names, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation, the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping and Scala files. 22,401 assertions |
-| `npm run check:firmware` | compiles `../Core/Src/xtmap.c` and `xentonal.h` **untouched** into a host program, feeds it the app's own `X` and `Y` frames — every offered tuning, three layouts, six rotations, three anchors and concert pitches, two bend ranges, nine colour schemes — and requires every key to agree **bit for bit**: the float32 cents, the note, the bend and the colour. 1,856,250 keys of pitch and 3,004,155 of colour, plus the board's built-in defaults byte for byte against the app's default preset |
+| `npm run check:tuning` | that Xentonal, which computes, says what meantonal, which names, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation (every period at every depth to 8 laid out and sent, the scale each depth names, old presets' tunings read in), the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping and Scala files. 22,872 assertions |
+| `npm run check:firmware` | compiles `../Core/Src/xtmap.c` and `xentonal.h` **untouched** into a host program, feeds it the app's own `X` and `Y` frames — every offered EDO and historical meantones, meantone at other depths, and tunings on 3/1, 5/1, 8/1, 1\2 and 1\7 of the octave; three layouts, six rotations, three anchors and concert pitches, two bend ranges, nine colour schemes — and requires every key to agree **bit for bit**: the float32 cents, the note, the bend and the colour. 2,497,500 keys of pitch and 4,041,954 of colour, plus the board's built-in defaults byte for byte against the app's default preset |
 | `npm run check:scala` | extracts `mapped_for_xy` and its helpers **verbatim** from `../Core/Src/main.c`, compiles them with clang, and checks every key of a four-board grid gets the channel and note the app expects over EDOs 7 to 72, three layouts, six rotations and two anchors — 40,176 keys — plus four validation cases |
 
 The 12-TET case is the one to keep: at a 700¢ fifth a wrong coefficient would not
@@ -338,7 +364,7 @@ keys in the wrong places rather than an error.
 |---|---|
 | `src/lib/serial.ts` | Web Serial transport, frame parsing, resync |
 | `src/lib/engine.ts` | frame ingestion, per-key stats, press capture |
-| `src/lib/tuning.ts` | tunings and layouts in meantone terms, note names, the Xentonal geometry (`xtGeometry`), each key's pitch (`keyCents`, `keyMidi`), `pitchFrame` (`X`) |
+| `src/lib/tuning.ts` | tunings (period, generator, depth) and their validation, layouts in meantone terms, note names, the Xentonal geometry (`xtGeometry`), each key's pitch (`keyCents`, `keyMidi`), `pitchFrame` (`X`) |
 | `src/lib/colorMaps.ts` | colour semantics, `generateColorAt`, `colourFrame` (`Y`) |
 | `src/lib/xentonal/` | Xentonal's TypeScript port, copied in by `../tools/sync-xentonal.sh`; not edited here |
 | `src/lib/autoColors.ts` | colours worked out from the width of the fifth |

@@ -26,7 +26,20 @@ import {
   pitchAt,
   pitchFrame,
   tuningError,
-  tuningWarning,
+  edoTuning,
+  fifthTuning,
+  normaliseTuning,
+  scaleOf,
+  scaleSignature,
+  effectiveDepth,
+  deepestDepth,
+  pitchMapError,
+  geometryBoardError,
+  generatorCents,
+  periodCents,
+  PERIODS,
+  OCTAVE,
+  MAX_DEPTH,
   bendLsbCents,
   centsFromBend,
   defaultPitchMap,
@@ -216,11 +229,11 @@ section("5. Xentonal (float32) vs the meantone formula (float64) across tunings 
 {
   let worstCents = 0, worstMidi = 0, silent = 0;
   const tunings = [
-    { kind: "edo", edo: 12 }, { kind: "edo", edo: 19 }, { kind: "edo", edo: 31 },
-    { kind: "edo", edo: 41 }, { kind: "edo", edo: 53 }, { kind: "edo", edo: 72 },
-    { kind: "fifth", cents: 696.578 },        // 1/4-comma meantone
-    { kind: "fifth", cents: FIFTH_MIN },      // both ends of the legal range
-    { kind: "fifth", cents: FIFTH_MAX - 0.01 },
+    edoTuning(12), edoTuning(19), edoTuning(31),
+    edoTuning(41), edoTuning(53), edoTuning(72),
+    fifthTuning(696.578),        // 1/4-comma meantone
+    fifthTuning(FIFTH_MIN),      // both ends of the legal range
+    fifthTuning(FIFTH_MAX - 0.01),
   ];
   for (const tuning of tunings) {
     ok(tuningError(tuning) === null, `tuning ${JSON.stringify(tuning)} is accepted`,
@@ -264,7 +277,7 @@ section("5. Xentonal (float32) vs the meantone formula (float64) across tunings 
 
 section("6. 12-TET self-check: whole notes, centred bends");
 {
-  const tuning = { kind: "fifth", cents: 700 };
+  const tuning = fifthTuning(700);
   for (const id of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
     const m = pitchMapFor({ layout: id, tuning });
     for (const [x, y] of gridCoords(4)) {
@@ -279,36 +292,92 @@ section("6. 12-TET self-check: whole notes, centred bends");
 
 // --- 7. tuning validation and the degenerate families ----------------------
 
-section("7. validation: rejected EDOs, flagged degenerate tunings");
+section("7. validation: what a tuning may be, and the scales it gives");
 {
   for (const edo of [6, 8, 9, 11, 13, 16, 18, 23]) {
-    ok(tuningError({ kind: "edo", edo }) !== null, `${edo}-EDO is rejected`);
-    ok(!VALID_EDOS.includes(edo), `${edo}-EDO is absent from VALID_EDOS`);
+    ok(!VALID_EDOS.includes(edo), `${edo}-EDO has no diatonic fifth, so no EDO button`);
   }
   for (const edo of [7, 12, 19, 31, 41, 53, 72]) {
-    ok(tuningError({ kind: "edo", edo }) === null, `${edo}-EDO is accepted`);
+    ok(tuningError(edoTuning(edo)) === null, `${edo}-EDO is accepted`);
   }
-  // A 720¢ fifth makes the diatonic semitone vanish: five equal whole tones,
-  // with no seven-note scale for Xentonal to build the layout on.
-  for (const edo of [5, 10, 15, 20, 25, 30]) {
-    ok(tuningError({ kind: "edo", edo }) !== null && !VALID_EDOS.includes(edo),
-       `${edo}-EDO (a 720¢ fifth) is rejected`);
+  // Any generator strictly inside the period is a tuning; the scale is what
+  // changes. 7-EDO's fifth gives seven equal steps at the diatonic depth, and a
+  // 720¢ fifth gives five: the descent stops there, so the depth plays as that.
+  const sig = (t) => { const m = scaleOf(t); return m && scaleSignature(m); };
+  ok(sig(edoTuning(31)) === "5L 2s" && sig(fifthTuning(696.578)) === "5L 2s", "meantone at depth 4 is 5L 2s");
+  ok(sig(edoTuning(7)) === "7 notes, equal", "7-EDO at depth 4 is seven equal notes", String(sig(edoTuning(7))));
+  ok(sig(fifthTuning(720)) === "5 notes, equal" && effectiveDepth(fifthTuning(720)) === 3,
+     "a 720¢ fifth stops at five equal notes, depth 3", `${sig(fifthTuning(720))} ${effectiveDepth(fifthTuning(720))}`);
+  ok(sig(fifthTuning(719.999)) !== null && tuningError(fifthTuning(719.999)) === null,
+     "719.999¢ is a tuning too", String(sig(fifthTuning(719.999))));
+  ok(sig({ ...edoTuning(31), depth: 5 }) === "7L 5s" && sig({ ...edoTuning(31), depth: 6 }) === "12L 7s" &&
+     sig({ ...edoTuning(31), depth: 7 }) === "31 notes, equal", "31-EDO deeper: 7L 5s, 12L 7s, then all 31",
+     [5, 6, 7].map((depth) => sig({ ...edoTuning(31), depth })).join(", "));
+  ok(sig({ ...edoTuning(31), depth: 20 }) === "31 notes, equal" && effectiveDepth({ ...edoTuning(31), depth: 20 }) === 7 &&
+     deepestDepth(edoTuning(31)) === 7, "past the halt the depth plays as the halt");
+  ok([0, 1, 2, 3].map((depth) => sig({ ...fifthTuning(700), depth })).join(", ") === "1 note, 1L 1s, 2L 1s, 2L 3s",
+     "shallower: 1 note, 1L 1s, 2L 1s, 2L 3s", [0, 1, 2, 3].map((depth) => sig({ ...fifthTuning(700), depth })).join(", "));
+  ok(sig(fifthTuning(500)) === "5L 2s" && sig(fifthTuning(1200 - 696.578)) === sig(fifthTuning(696.578)),
+     "a fourth makes the same scale as the fifth it inverts");
+
+  const bad = [
+    [fifthTuning(0), "a 0¢ generator"], [fifthTuning(1200), "a generator of the whole period"],
+    [fifthTuning(-5), "a negative generator"], [fifthTuning(NaN), "NaN"],
+    [edoTuning(31.5), "a fractional EDO"], [edoTuning(1), "1-EDO"],
+    [{ ...edoTuning(31), generator: { kind: "edo", steps: 0, edo: 31 } }, "0 steps"],
+    [{ ...edoTuning(31), generator: { kind: "edo", steps: 31, edo: 31 } }, "a whole period of steps"],
+    [{ ...edoTuning(31), generator: { kind: "edo", steps: 18.5, edo: 31 } }, "half a step"],
+    [{ ...edoTuning(31), depth: -1 }, "depth −1"], [{ ...edoTuning(31), depth: MAX_DEPTH + 1 }, "depth past Xentonal's"],
+    [{ ...edoTuning(31), depth: 2.5 }, "a fractional depth"],
+    [{ ...edoTuning(31), period: { kind: "ratio", ratio: 9 } }, "a 9/1 period"],
+    [{ ...edoTuning(31), period: { kind: "division", parts: 1 } }, "1\\1 of the octave"],
+    [{ period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 1902 }, depth: 4 }, "a generator wider than 3/1"],
+  ];
+  for (const [t, what] of bad) ok(tuningError(t) !== null, `${what} is rejected`);
+
+  // Every period on offer, at every depth to the halt, lays out and is sent.
+  for (const period of PERIODS) {
+    const p = periodCents(period);
+    for (const frac of [0.13, 0.31, 0.58, 0.77]) {
+      const t0 = { period, generator: { kind: "cents", cents: Math.round(p * frac * 1000) / 1000 }, depth: 0 };
+      const deepest = Math.min(deepestDepth(t0), 8);
+      for (let depth = 0; depth <= deepest; depth++) {
+        const g = pitchMapFor({ tuning: { ...t0, depth } }).generator;
+        ok(pitchMapError(g) === null && pitchFrame({ generator: g }) !== null,
+           `period ${p.toFixed(1)}¢, generator ${(frac * 100).toFixed(0)}%, depth ${depth} is laid out and sent`,
+           String(pitchMapError(g)));
+      }
+    }
   }
-  for (const edo of [7, 14, 21, 28, 35]) {
-    ok(/same width/.test(tuningWarning({ kind: "edo", edo }) ?? ""),
-       `${edo}-EDO warns that whole tone == semitone`, String(tuningWarning({ kind: "edo", edo })));
+
+  // A geometry past what a frame carries is refused with a reason, rather than
+  // sent for the board to refuse. No tuning found reaches it — the descent's
+  // tolerance halts a tuning in cents long before, and a 10000-EDO's deepest
+  // scale has steps per key in the hundreds — so it is tried on a doctored one.
+  {
+    const geo = xtGeometry(pitchMapFor({ tuning: { ...fifthTuning(701.955), depth: 16 } }).generator);
+    ok(geo !== null && geometryBoardError(geo) === null, "a deep Pythagorean scale is within the board's bounds");
+    const v = geo.layout.steps;
+    const past = (steps) => geometryBoardError({ ...geo, layout: Object.assign(Object.create(Object.getPrototypeOf(geo.layout)),
+      geo.layout, { steps }) });
+    ok(past({ ...v, m00: 4097 }) !== null && past({ ...v, m11: -4097 }) !== null && past({ ...v, m00: 4096 }) === null,
+       "steps per key past ±4096 are refused, and 4096 is not");
   }
-  for (const edo of [12, 19, 31, 41, 53]) {
-    ok(tuningWarning({ kind: "edo", edo }) === null, `${edo}-EDO is not flagged`);
+
+  // Presets from before periods and depths load as a fifth of the octave at
+  // the diatonic depth, and the new shape round-trips.
+  ok(JSON.stringify(normaliseTuning({ kind: "edo", edo: 31 })) === JSON.stringify(edoTuning(31)), "an old EDO tuning loads");
+  ok(JSON.stringify(normaliseTuning({ kind: "fifth", cents: 697 })) === JSON.stringify(fifthTuning(697)), "an old fifth loads");
+  for (const t of [edoTuning(19), { period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 440 }, depth: 5 },
+                   { period: { kind: "division", parts: 4 }, generator: { kind: "edo", steps: 2, edo: 7 }, depth: 2 }]) {
+    ok(JSON.stringify(normaliseTuning(JSON.parse(JSON.stringify(t)))) === JSON.stringify(t), `${JSON.stringify(t)} round-trips`);
   }
-  ok(tuningError({ kind: "fifth", cents: 684 }) !== null, "a 684¢ fifth is rejected");
-  ok(tuningError({ kind: "fifth", cents: 721 }) !== null, "a 721¢ fifth is rejected");
-  ok(tuningError({ kind: "fifth", cents: 720 }) !== null, "…and so is exactly 720¢");
-  ok(tuningError({ kind: "fifth", cents: 719.99 }) === null, "…but not 719.99¢, the widest the controls offer");
-  ok(tuningError({ kind: "fifth", cents: 719.999 }) !== null,
-     "…and 719.999¢ is, as its semitone is past what Xentonal's float32 can resolve");
-  ok(tuningError({ kind: "fifth", cents: NaN }) !== null, "NaN is rejected");
-  ok(tuningError({ kind: "edo", edo: 31.5 }) !== null, "a fractional EDO is rejected");
+  ok(JSON.stringify(normaliseTuning({ nonsense: 1 })) === JSON.stringify(edoTuning(31)) &&
+     JSON.stringify(normaliseTuning(null)) === JSON.stringify(edoTuning(31)), "anything unreadable is the default");
+  ok(normaliseTuning({ period: OCTAVE, generator: { kind: "cents", cents: 700 } }).depth === 4, "a missing depth is the diatonic's");
+  ok(Math.abs(generatorCents({ period: { kind: "ratio", ratio: 3 }, generator: { kind: "edo", steps: 7, edo: 13 }, depth: 0 }) -
+     (7 * 1200 * Math.log2(3)) / 13) < 1e-9, "an EDO generator is steps of its own period");
+
   // Anything tuningError accepts, meantonal must accept too.
   // The selectable list drops EDOs whose fifth cannot reach all their steps.
   {
@@ -328,11 +397,11 @@ section("7. validation: rejected EDOs, flagged degenerate tunings");
 
   // Anything tuningError accepts, Xentonal can lay out.
   for (const edo of VALID_EDOS) {
-    const g = pitchMapFor({ tuning: { kind: "edo", edo } }).generator;
+    const g = pitchMapFor({ tuning: edoTuning(edo) }).generator;
     ok(xtGeometry(g) !== null && pitchFrame({ generator: g }) !== null, `Xentonal lays out ${edo}-EDO`);
   }
   for (const cents of [FIFTH_MIN, 690, 696.578, 700, 705, 719.99]) {
-    const g = pitchMapFor({ tuning: { kind: "fifth", cents } }).generator;
+    const g = pitchMapFor({ tuning: fifthTuning(cents) }).generator;
     ok(xtGeometry(g) !== null, `Xentonal lays out a ${cents}¢ fifth`);
   }
 }
@@ -341,7 +410,7 @@ section("7. validation: rejected EDOs, flagged degenerate tunings");
 
 section("8. the cents form buys something no EDO can: a pure 5:4");
 {
-  const tuning = { kind: "fifth", cents: 696.5784285 }; // 1/4-comma meantone
+  const tuning = fifthTuning(696.5784285); // 1/4-comma meantone
   const c4 = SPN.toPitch("C4");
   const e4 = SPN.toPitch("E4");
   const { hzAt } = await import("../src/lib/tuning.ts");
@@ -359,7 +428,7 @@ section("8. the cents form buys something no EDO can: a pure 5:4");
 
 section("9. Xentonal's scale is the diatonic: seven notes, and the same note on every key");
 {
-  for (const tuning of [{ kind: "edo", edo: 12 }, { kind: "edo", edo: 31 }, { kind: "fifth", cents: 696.578 }, { kind: "edo", edo: 7 }]) {
+  for (const tuning of [edoTuning(12), edoTuning(31), fifthTuning(696.578), edoTuning(7)]) {
     for (const id of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
       const g = pitchMapFor({ layout: id, tuning }).generator;
       const geo = xtGeometry(g);
@@ -376,7 +445,7 @@ section("9. Xentonal's scale is the diatonic: seven notes, and the same note on 
       ok(same, `${id} ${JSON.stringify(tuning)}: Xentonal puts meantonal's note on every key`);
     }
   }
-  ok(referenceCents({ kind: "edo", edo: 12 }) === 6500, "in 12-TET, F4 is MIDI note 65 exactly");
+  ok(referenceCents(edoTuning(12)) === 6500, "in 12-TET, F4 is MIDI note 65 exactly");
 }
 
 // --- 10. colour partitions --------------------------------------------------
@@ -529,13 +598,13 @@ section("11. concert pitch: the reference note lands on its frequency, here and 
   const def = defaultPitchMap();
   ok(referenceOffsetCents(def.generator.tuning, referenceOf(def.generator)) === 0, "the default reference moves nothing");
   ok(DEFAULT_REFERENCE.hz.toFixed(2) === "261.63", "…and reads as C4 = 261.63 Hz");
-  ok(referenceOffsetCents({ kind: "edo", edo: 12 }, { note: "A4", hz: 440 }) === 0,
+  ok(referenceOffsetCents(edoTuning(12), { note: "A4", hz: 440 }) === 0,
      "A4 = 440 in 12-TET is the same statement as the default");
-  ok(Math.abs(referenceOffsetCents({ kind: "edo", edo: 31 }, { note: "A4", hz: 440 })) > 1,
+  ok(Math.abs(referenceOffsetCents(edoTuning(31), { note: "A4", hz: 440 })) > 1,
      "…but in 31-EDO it is a different one");
   ok(referenceError({ note: "H4", hz: 440 }) !== null && referenceError({ note: "A4", hz: 0 }) !== null,
      "a bad note name or frequency is refused");
-  ok(referenceOffsetCents({ kind: "edo", edo: 31 }, { note: "H4", hz: 440 }) === 0,
+  ok(referenceOffsetCents(edoTuning(31), { note: "H4", hz: 440 }) === 0,
      "…and changes nothing");
 
   // The X frame's last four bytes carry it: F4's cents above MIDI note 0, shifted.
@@ -554,9 +623,9 @@ section("11. concert pitch: the reference note lands on its frequency, here and 
     { note: "C4", hz: 256 }, { note: "F#3", hz: 180 }, { note: "Bb4", hz: 466.16 },
   ];
   const tunings = [
-    { kind: "edo", edo: 12 }, { kind: "edo", edo: 19 }, { kind: "edo", edo: 31 },
-    { kind: "edo", edo: 53 }, { kind: "fifth", cents: 696.578 },
-    { kind: "fifth", cents: FIFTH_MIN }, { kind: "fifth", cents: FIFTH_MAX - 0.01 },
+    edoTuning(12), edoTuning(19), edoTuning(31),
+    edoTuning(53), fifthTuning(696.578),
+    fifthTuning(FIFTH_MIN), fifthTuning(FIFTH_MAX - 0.01),
   ];
   let worst = 0;
   for (const ref of references) {
@@ -590,7 +659,7 @@ section("12. colours from the tuning: a hue per fifth, a colour per row, always 
   const { tuningHue, autoColor, autoColorsFor, hueOf, rowSpacing, colourDifference, ledDifference } =
     await import("../src/lib/autoColors.ts");
   const { defaultGenerator, pianoPartitions } = await import("../src/lib/colorMaps.ts");
-  const fifthOf = (edo) => fifthCents({ kind: "edo", edo });
+  const fifthOf = (edo) => fifthCents(edoTuning(edo));
   const near = (a, b, tol = 0.5) => Math.abs(a - b) <= tol;
 
   ok(near(tuningHue(fifthOf(7)), 0), "7-EDO is red");
@@ -793,7 +862,7 @@ section("14. wrapping accidental rows to an EDO: each note coloured once, natura
   // 2w − 5h + 1, so find a key for each position wanted.
   const palette = ["#000001", "#000002", "#000003", "#000004", "#000005"]; // ♭♭ ♭ ♮ ♯ ♯♯
   const colourAt = (edo, wrapEdo, positions) => {
-    const pitch = pitchMapFor({ tuning: { kind: "edo", edo } }).generator;
+    const pitch = pitchMapFor({ tuning: edoTuning(edo) }).generator;
     const gen = { ...defaultGenerator(), palette, startAccidental: -2, brightness: 100, wrapEdo };
     const out = new Map();
     for (let x = -60; x <= 60 && out.size < positions.length; x++) for (let y = -60; y <= 60; y++) {
@@ -825,17 +894,17 @@ section("14. wrapping accidental rows to an EDO: each note coloured once, natura
 
   // Only in an EDO, and only for accidental rows.
   {
-    const meantone = pitchMapFor({ tuning: { kind: "fifth", cents: 696.578 } }).generator;
+    const meantone = pitchMapFor({ tuning: fifthTuning(696.578) }).generator;
     const gen = { ...defaultGenerator(), wrapEdo: true };
     let same = true;
     for (const [x, y] of gridCoords(2)) {
       if (generateColorAt(gen, meantone, x, y) !== generateColorAt({ ...gen, wrapEdo: false }, meantone, x, y)) same = false;
     }
     ok(same, "a tuning that is not an EDO is not wrapped");
-    ok(edoOf({ kind: "fifth", cents: 21600 / 31 }) === 31 && edoOf({ kind: "edo", edo: 24 }) === 12,
+    ok(edoOf(fifthTuning(21600 / 31)) === 31 && edoOf(edoTuning(24)) === 12,
        "a fifth set exactly to 31-EDO's counts as 31-EDO, and 24-EDO wraps as the 12 it plays");
     const piano = { ...gen, scheme: "piano" };
-    const p31 = pitchMapFor({ tuning: { kind: "edo", edo: 31 } }).generator;
+    const p31 = pitchMapFor({ tuning: edoTuning(31) }).generator;
     ok(gridCoords(1).every(([x, y]) => generateColorAt(piano, p31, x, y) ===
                                     generateColorAt({ ...piano, wrapEdo: false }, p31, x, y)),
        "the toggle does nothing to the piano scheme");
@@ -844,11 +913,11 @@ section("14. wrapping accidental rows to an EDO: each note coloured once, natura
   // What the boards can be sent.
   {
     const gen = { ...defaultGenerator(), wrapEdo: true };
-    const frame = (edo) => colourFrame(gen, pitchMapFor({ tuning: { kind: "edo", edo } }).generator);
+    const frame = (edo) => colourFrame(gen, pitchMapFor({ tuning: edoTuning(edo) }).generator);
     for (const edo of [7, 12, 31, 41, 53, 72]) {
       const f = frame(edo);
       const dv = f && new DataView(f.buffer);
-      const period = edoOf({ kind: "edo", edo }); // 72-EDO plays, and wraps, as 12
+      const period = edoOf(edoTuning(edo)); // 72-EDO plays, and wraps, as 12
       ok(f !== null && f[39] === 0 && f[41] === 5 && dv.getUint16(45, true) === period &&
          dv.getInt16(47, true) === edoWrap(period).origin,
          `${edo}-EDO wrapped goes as five rows, with the EDO and the window's start`,
@@ -868,7 +937,7 @@ section("15. symmetric rows and partitions: mirrored about the centre, then repe
     colourFrame, edoWrap,
   } = await import("../src/lib/colorMaps.ts");
   const { autoColorsFor } = await import("../src/lib/autoColors.ts");
-  const fifthOf = (edo) => fifthCents({ kind: "edo", edo });
+  const fifthOf = (edo) => fifthCents(edoTuning(edo));
 
   const rows = { ...defaultGenerator(), symmetricRows: true, palette: ["#000001", "#000002", "#000003"], brightness: 100 };
   const full = expandSymmetric(rows);
@@ -928,7 +997,7 @@ section("15. symmetric rows and partitions: mirrored about the centre, then repe
   }
   {
     // With the EDO wrap: still symmetric, still repeating every EDO fifths.
-    const pitch = pitchMapFor({ tuning: { kind: "edo", edo: 31 } }).generator;
+    const pitch = pitchMapFor({ tuning: edoTuning(31) }).generator;
     const gen = { ...rows, wrapEdo: true };
     const positions = Array.from({ length: 62 }, (_, i) => i - 31);
     const c = colours(gen, pitch, positions);
@@ -985,7 +1054,7 @@ section("16. the default palette extended: nine hues to ♭⁴ and ♯⁴, paler
     const g53 = grow(53);
     ok(g53 !== null && g53.palette.length === 8 && g53.startAccidental === -3,
        "53-EDO needs nine but gets the eight the boards can carry, the flat side giving way");
-    const pitch53 = pitchMapFor({ tuning: { kind: "edo", edo: 53 } }).generator;
+    const pitch53 = pitchMapFor({ tuning: edoTuning(53) }).generator;
     ok(colourFrame({ ...def, wrapEdo: true, ...g53 }, pitch53) !== null,
        "…so it still goes to the board as rows");
     const sym = grow(41, { ...def, symmetricRows: true, palette: def.palette.slice(2), startAccidental: 0 });
@@ -1009,12 +1078,12 @@ section("17. Scala output: each key's channel and note, and the .scl/.kbm files 
   ok([0, 1, -1, 2, -2, 7, -7, 8].every((b) => bankOfChannel(channelOfBank(b)) === b) &&
      channelOfBank(0) === 1 && channelOfBank(1) === 2 && channelOfBank(-1) === 3 &&
      channelOfBank(8) === 16 && channelOfBank(-8) === null, "banks 0, +1, −1 … go to channels 1, 2, 3 … 16");
-  ok(scalaMap(pitchMapFor({ tuning: { kind: "fifth", cents: 696.578 } }).generator) === null,
+  ok(scalaMap(pitchMapFor({ tuning: fifthTuning(696.578) }).generator) === null,
      "a tuning that is not an EDO has no Scala mapping");
 
   // 12-EDO is ordinary MIDI: the anchor D4 is note 62.
   {
-    const g = pitchMapFor({ tuning: { kind: "edo", edo: 12 } }).generator;
+    const g = pitchMapFor({ tuning: edoTuning(12) }).generator;
     const n = scalaNote(scalaMap(g), 3, 3);
     ok(n.channel === 1 && n.note === 62, "12-EDO, Bosanquet: the centre key, D4, is note 62 on channel 1");
   }
@@ -1036,7 +1105,7 @@ section("17. Scala output: each key's channel and note, and the .scl/.kbm files 
   for (const edo of [7, 12, 17, 19, 22, 26, 31, 41, 53, 72]) {
     for (const layout of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
       for (const [rotation, ref] of [[0, { note: "C4", hz: 440 * 2 ** (-9 / 12) }], [2, { note: "A4", hz: 440 }], [5, { note: "F#3", hz: 180 }]]) {
-        const g = pitchMapFor({ layout, rotation, tuning: { kind: "edo", edo }, referenceNote: ref.note, referenceHz: ref.hz }).generator;
+        const g = pitchMapFor({ layout, rotation, tuning: edoTuning(edo), referenceNote: ref.note, referenceHz: ref.hz }).generator;
         const map = scalaMap(g);
         const scl = parseScl(sclFile(map));
         const tag = `${edo}-EDO ${layout} at ${rotation * 60}°, ${ref.note} = ${ref.hz.toFixed(2)}`;
@@ -1073,7 +1142,7 @@ section("17. Scala output: each key's channel and note, and the .scl/.kbm files 
 
   // The 'O' frame.
   {
-    const g = pitchMapFor({ tuning: { kind: "edo", edo: 31 } }).generator;
+    const g = pitchMapFor({ tuning: edoTuning(31) }).generator;
     const map = scalaMap(g);
     const f = outputFrame(map), dv = new DataView(f.buffer);
     ok(f.length === 8 && f[0] === 0x4f && f[1] === 1 && dv.getInt16(2, true) === map.a &&
