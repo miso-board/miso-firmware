@@ -1,0 +1,64 @@
+// The MOS scales of every depth, laid out by generator: the Stern–Brocot tree
+// of docs/mos-math.md §1, cut into boxes.
+//
+// A node at depth d is M = [a b; c d'] (Xentonal's Mos.m), whose generators
+// g/p lie between b/d' and a/c. Its mediant (a+b)/(c+d') splits that range in
+// two: below it the descent's next move is L (step y large), above it R (step
+// x large). Each half is one box: the scale at depth d for every generator in
+// it, with c+d' notes. At the mediant itself the scale is equal-stepped.
+//
+// Pure, so the checks can hold it against Xentonal's own descent.
+
+import catalog from "../data/mos-catalog.json" with { type: "json" };
+
+/** One scale's box: the generators (as fractions of the period) that give it at its depth. */
+export interface MosBox {
+  depth: number;
+  /** Lower and upper generator bound, as fractions of the period. */
+  lo: number;
+  hi: number;
+  large: number;
+  small: number;
+  /** The descent's next move: R where step x is large, L where step y is. */
+  next: "L" | "R";
+}
+
+/** What the catalogue knows of a scale, keyed by its signature ("5L 2s"). */
+export interface MosInfo {
+  name?: string;
+}
+
+const CATALOG = catalog as Record<string, MosInfo>;
+
+export function signatureOf(b: Pick<MosBox, "large" | "small">): string {
+  return `${b.large}L ${b.small}s`;
+}
+
+/** The catalogue entry for a scale, if it has one. */
+export function mosInfo(b: Pick<MosBox, "large" | "small">): MosInfo | null {
+  return CATALOG[signatureOf(b)] ?? null;
+}
+
+/**
+ * Every box from depth 1 to `maxDepth` that overlaps [from, to] (fractions of
+ * the period) and is at least `minWidth` wide: the tree is walked only where a
+ * box would show, so a narrow view of a deep tree stays cheap.
+ */
+export function mosBoxes(maxDepth: number, from = 0, to = 1, minWidth = 0): MosBox[] {
+  const out: MosBox[] = [];
+  // Depth 0 is the identity: generators from 0/1 to 1/0, the first step always L.
+  const walk = (a: number, b: number, c: number, d: number, depth: number) => {
+    if (depth > maxDepth) return;
+    const lo = b / d, hi = c === 0 ? 1 : Math.min(1, a / c), mid = (a + b) / (c + d);
+    if (hi < from || lo > to || hi - lo < minWidth) return;
+    if (depth > 0) {
+      // Below the mediant the next move is L, and step y (d of them) is large.
+      out.push({ depth, lo, hi: mid, large: d, small: c, next: "L" });
+      out.push({ depth, lo: mid, hi, large: c, small: d, next: "R" });
+    }
+    walk(a + b, b, c + d, d, depth + 1); // M·L
+    if (depth > 0) walk(a, a + b, c, c + d, depth + 1); // M·R; from the identity, g < p rules it out
+  };
+  walk(1, 0, 0, 1, 0);
+  return out;
+}

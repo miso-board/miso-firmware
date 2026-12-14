@@ -1,14 +1,26 @@
 <script lang="ts">
-  // A ruler for picking the generator by eye: click anywhere to put the marker
-  // there, or hold and drag to sweep the tuning continuously. It spans the
-  // whole period, 0 to `max`, neither end included: a generator of g and one of
-  // the period less g give the same scale, so both halves are offered.
+  // A ruler for picking the generator by eye: click anywhere on it to put the
+  // marker there, or hold and drag to sweep the tuning continuously. It spans
+  // the whole period, 0 to `max`, neither end included: a generator of g and
+  // one of the period less g give the same scale, so both halves are offered.
   //
-  // It is a second view of the same number as the "generator in cents" box,
-  // not a second source of truth: it draws whatever `value` it is given and
-  // reports changes through `onchange`, so the two can never disagree.
+  // Under it, the MOS scales of every depth to `depths`, one row a depth: each
+  // a box over the generators that give it (src/lib/mosTree.ts), so the marker,
+  // drawn down through every row, shows the scale at each depth at a glance.
+  // A box says what it is as far as it has room: its steps ("5L 2s"), then its
+  // name from the catalogue, then the generators it spans.
+  //
+  // The wheel (or a trackpad's scroll) zooms in and out about the pointer;
+  // sideways scroll pans. Clicking a box sets the generator where it was
+  // clicked, as on the ruler, and selects that scale: the view glides to frame
+  // it, the other boxes fade back, and the rows move down to open a gap under
+  // the ruler (for what will go there). Escape lets it go; a click in the gap
+  // lets it go and goes back to the whole period. The ruler is a second view of the same number as the
+  // "generator in cents" box, not a second source of truth: it draws whatever
+  // `value` it is given and reports changes through `onchange`.
 
   import { onMount } from "svelte";
+  import { mosBoxes, mosInfo, signatureOf, type MosBox } from "../lib/mosTree";
 
   interface Props {
     /** The generator, in cents. */
@@ -18,26 +30,72 @@
     onchange: (cents: number) => void;
     /** Named generators to point out along the bottom edge, e.g. the common EDOs. */
     marks?: { cents: number; label: string }[];
+    /** How many depths of MOS scales to show under the ruler; 0 for none. */
+    depths?: number;
   }
-  let { value, max, onchange, marks = [] }: Props = $props();
+  let { value, max, onchange, marks = [], depths = 0 }: Props = $props();
 
   const MARKS_H = 15; // room under the ruler for the marks' labels, when there are any
-  const HEIGHT = $derived(62 + (marks.length ? MARKS_H : 0)); // CSS px
-  const PAD = 10; // side margin, so the marker is not clipped at the endpoints
   const LABEL_Y = 10; // baseline row for the cent numbers
   const RULER_TOP = 26; // the marker's tip touches this edge
   const RULER_BOTTOM = 58;
+  const ROW_H = 28; // one depth of the tree
+  const ROW_GAP = 3;
+  const TREE_GAP = 8; // between the ruler (or its marks) and the first row
   const MIN_TICK_GAP = 8; // CSS px between the finest gradations
   const MIN_LABEL_GAP = 46; // CSS px between labelled gradations
-  const STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000];
+  const STEPS = [0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000];
+  const MIN_SPAN = 0.5; // the narrowest view, in cents
+  const MONO = '"IBM Plex Mono", ui-monospace, monospace';
+
+  // Left margin: room for the depth numbers beside the rows; right margin, so
+  // the marker is not clipped at the period.
+  const LEFT = $derived(depths > 0 ? 26 : 10);
+  const RIGHT = 10;
+  const marksH = $derived(marks.length ? MARKS_H : 0);
+  const SELECTED_GAP = 36; // extra room opened above the rows while a scale is selected
+  const FRAME = 0.85; // how much of the width a selected box is zoomed to fill
+  const GLIDE_MS = 420;
+  const SELECT_MS = 650; // the glide to a selected scale: centring, then zooming
+  const FADED = 0.16; // opacity of the boxes not selected
+  let gap = $state(0); // the extra room as it opens and closes
+  const treeTop = $derived(RULER_BOTTOM + marksH + TREE_GAP + gap);
+  const HEIGHT = $derived(depths > 0 ? treeTop + depths * (ROW_H + ROW_GAP) : RULER_BOTTOM + 4 + marksH);
 
   let canvas: HTMLCanvasElement;
   let width = $state(0);
   let dragging = $state(false);
   // Bumped when the colour scheme changes, to redraw with the new tokens.
   let themeTick = $state(0);
+  // The cents in view: the whole period until zoomed, and again whenever the
+  // period changes.
+  let view = $state({ lo: 0, hi: 1200 });
+  let viewOf = 0;
+  let hovered = $state<MosBox | null>(null);
+  let selected = $state<MosBox | null>(null);
+  let overGap = $state(false); // the pointer is over the gap, where a click lets go
+  // The pending frames of the view's glide and the gap's (below), if running.
+  const viewGlide = { id: 0 }, gapGlide = { id: 0 };
+  // The boxes as last drawn, for finding the one under the pointer.
+  let drawn: { box: MosBox; x0: number; x1: number; y: number }[] = [];
 
-  const xOf = (cents: number) => PAD + (cents / max) * (width - 2 * PAD);
+  $effect.pre(() => {
+    if (viewOf !== max) {
+      stopGlide();
+      view = { lo: 0, hi: max };
+      viewOf = max;
+      selected = null;
+      if (gapGlide.id) cancelAnimationFrame(gapGlide.id);
+      gapGlide.id = 0;
+      gap = 0;
+    }
+  });
+
+  const plotW = () => width - LEFT - RIGHT;
+  const xOf = (cents: number) => LEFT + ((cents - view.lo) / (view.hi - view.lo)) * plotW();
+  const centsOfX = (x: number) => view.lo + ((x - LEFT) / plotW()) * (view.hi - view.lo);
+  const rowY = (depth: number) => treeTop + (depth - 1) * (ROW_H + ROW_GAP);
+  const same = (a: MosBox, b: MosBox) => a.depth === b.depth && a.lo === b.lo && a.hi === b.hi;
 
   /** To the millicent, which is what the box shows; never 0 or the period. */
   function clamp(cents: number): number {
@@ -45,11 +103,24 @@
     return Math.min(hi, Math.max(lo, Math.round(cents * 1000) / 1000));
   }
 
+  const localX = (clientX: number) => clientX - canvas.getBoundingClientRect().left;
+  const localY = (clientY: number) => clientY - canvas.getBoundingClientRect().top;
+
   function centsAt(clientX: number): number {
-    const rect = canvas.getBoundingClientRect();
-    const t = (clientX - rect.left - PAD) / (rect.width - 2 * PAD);
-    return clamp(Math.min(1, Math.max(0, t)) * max);
+    const x = Math.min(LEFT + plotW(), Math.max(LEFT, localX(clientX)));
+    return clamp(centsOfX(x));
   }
+
+  /** Cents to as many decimals as a step of `step` needs. */
+  function fmt(cents: number, step: number): string {
+    const places = Math.max(0, Math.min(3, Math.ceil(-Math.log10(step) - 1e-9)));
+    return `${cents.toFixed(places)}¢`;
+  }
+
+  // Box colours by how many large steps: the 1L scales down the edges in one
+  // colour, the 2L in another, and so on.
+  const HUES = [212, 350, 150, 32, 268, 320, 176, 52, 0, 240];
+  const hueOf = (b: MosBox) => HUES[(b.large - 1) % HUES.length];
 
   function draw() {
     const ctx = canvas?.getContext("2d");
@@ -68,22 +139,30 @@
     const dim = token("--text-dim");
     const text = token("--text");
     const marker = token("--crit");
+    const light = window.matchMedia("(prefers-color-scheme: light)").matches;
 
     // The ruler body.
     ctx.fillStyle = token("--panel-2");
     ctx.strokeStyle = line;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.rect(PAD + 0.5, RULER_TOP + 0.5, width - 2 * PAD - 1, RULER_BOTTOM - RULER_TOP - 1);
+    // Only over the period, should the view ever reach past its ends.
+    const bodyL = Math.max(LEFT, xOf(0)), bodyR = Math.min(LEFT + plotW(), xOf(max));
+    ctx.rect(Math.round(bodyL) + 0.5, RULER_TOP + 0.5, Math.max(0, Math.round(bodyR - bodyL) - 1), RULER_BOTTOM - RULER_TOP - 1);
     ctx.fill();
     ctx.stroke();
 
     // Gradations: the finest round step that still leaves room to see, and a
-    // coarser one, labelled, that leaves room to read.
-    const pxPerCent = (width - 2 * PAD) / max;
+    // coarser one, labelled, that leaves room to read. Counted in whole
+    // multiples of the finest step, so fractions of a cent add up exactly.
+    const span = view.hi - view.lo;
+    const pxPerCent = plotW() / span;
     const step = STEPS.find((s) => s * pxPerCent >= MIN_TICK_GAP) ?? 1000;
-    const labelStep = STEPS.find((s) => s >= step && s % step === 0 && s * pxPerCent >= MIN_LABEL_GAP) ?? 1000;
-    const midStep = STEPS.find((s) => s > step && s < labelStep && labelStep % s === 0);
+    const divides = (big: number, small: number) => Math.abs(big / small - Math.round(big / small)) < 1e-9;
+    const labelStep = STEPS.find((s) => s >= step && divides(s, step) && s * pxPerCent >= MIN_LABEL_GAP) ?? 1000;
+    const midStep = STEPS.find((s) => s > step && s < labelStep && divides(labelStep, s) && divides(s, step));
+    const labelEvery = Math.round(labelStep / step);
+    const midEvery = midStep === undefined ? 0 : Math.round(midStep / step);
     const bodyH = RULER_BOTTOM - RULER_TOP;
     const tick = (cents: number, len: number, colour: string) => {
       const x = Math.round(xOf(cents)) + 0.5;
@@ -93,33 +172,39 @@
       ctx.lineTo(x, RULER_TOP + len);
       ctx.stroke();
     };
-    for (let c = 0; c <= max; c += step) {
-      if (c % labelStep === 0) tick(c, bodyH * 0.62, text);
-      else if (midStep !== undefined && c % midStep === 0) tick(c, bodyH * 0.42, dim);
-      else tick(c, bodyH * 0.24, dim);
+    const first = Math.ceil(Math.max(0, view.lo) / step - 1e-9), last = Math.floor(Math.min(view.hi, max) / step + 1e-9);
+    for (let k = first; k <= last; k++) {
+      if (k % labelEvery === 0) tick(k * step, bodyH * 0.62, text);
+      else if (midEvery && k % midEvery === 0) tick(k * step, bodyH * 0.42, dim);
+      else tick(k * step, bodyH * 0.24, dim);
     }
     // The period is not always a round number, so it gets a tick of its own.
-    tick(max, bodyH * 0.62, text);
+    if (view.hi >= max) tick(max, bodyH * 0.62, text);
 
     // Cent numbers over the labelled gradations, kept inside the canvas.
-    ctx.font = '10px "IBM Plex Mono", ui-monospace, monospace';
+    ctx.font = `10px ${MONO}`;
     ctx.textBaseline = "alphabetic";
     ctx.textAlign = "left";
     ctx.fillStyle = dim;
     const GAP = 5;
     let taken = -Infinity; // right edge of the last label drawn
-    const endLabel = `${Number.isInteger(max) ? max : max.toFixed(1)}¢`;
-    const endW = ctx.measureText(endLabel).width;
-    const endLeft = width - endW - 1;
-    for (let c = 0; c < max; c += labelStep) {
-      const label = `${c}¢`;
+    let endLeft = Infinity;
+    if (view.hi >= max) {
+      const endLabel = `${Number.isInteger(max) ? max : max.toFixed(1)}¢`;
+      const endW = ctx.measureText(endLabel).width;
+      endLeft = Math.min(xOf(max) - endW / 2, width - endW - 1);
+      ctx.fillText(endLabel, endLeft, LABEL_Y);
+    }
+    for (let k = Math.ceil(first / labelEvery) * labelEvery; k <= last; k += labelEvery) {
+      const c = k * step;
+      if (c >= max) break;
+      const label = fmt(c, labelStep);
       const w = ctx.measureText(label).width;
       const left = Math.min(Math.max(xOf(c) - w / 2, 0), width - w - 1);
       if (left < taken || left + w + GAP > endLeft) continue; // no room
       ctx.fillText(label, left, LABEL_Y);
       taken = left + w + GAP;
     }
-    ctx.fillText(endLabel, endLeft, LABEL_Y);
 
     // Named generators: a tick up from the bottom edge and a label underneath,
     // in the accent colour so they read as a different kind of thing from cents.
@@ -130,7 +215,7 @@
       ctx.lineWidth = 1.5;
       let takenTo = -Infinity;
       for (const m of [...marks].sort((a, b) => a.cents - b.cents)) {
-        if (m.cents <= 0 || m.cents >= max) continue;
+        if (m.cents <= 0 || m.cents >= max || m.cents < view.lo || m.cents > view.hi) continue;
         const x = xOf(m.cents);
         ctx.beginPath();
         ctx.moveTo(x, RULER_BOTTOM);
@@ -145,22 +230,120 @@
       ctx.lineWidth = 1;
     }
 
+    if (depths > 0) drawTree(ctx, dim, text, light);
+
     // The marker: a triangle whose tip rests on the ruler's top edge, and a
-    // line from that tip across to the far side.
-    const mx = xOf(Math.min(max, Math.max(0, value)));
-    ctx.fillStyle = marker;
-    ctx.strokeStyle = marker;
+    // line from that tip down across the ruler and every row of scales.
+    if (value >= view.lo && value <= view.hi) {
+      const mx = xOf(value);
+      ctx.fillStyle = marker;
+      ctx.strokeStyle = marker;
+      ctx.beginPath();
+      ctx.moveTo(mx, RULER_TOP);
+      ctx.lineTo(mx - 5.5, RULER_TOP - 9);
+      ctx.lineTo(mx + 5.5, RULER_TOP - 9);
+      ctx.closePath();
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(mx, RULER_TOP);
+      ctx.lineTo(mx, HEIGHT);
+      ctx.stroke();
+    }
+  }
+
+  function drawTree(ctx: CanvasRenderingContext2D, dim: string, text: string, light: boolean) {
+    const span = view.hi - view.lo;
+    const right = LEFT + plotW();
+    // Only boxes at least half a pixel wide are walked to.
+    const boxes = mosBoxes(depths, view.lo / max, view.hi / max, (0.5 * span) / plotW() / max);
+    drawn = [];
+
+    // Depth numbers in the left margin.
+    ctx.font = `10px ${MONO}`;
+    ctx.fillStyle = dim;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let d = 1; d <= depths; d++) ctx.fillText(String(d), LEFT - 6, rowY(d) + ROW_H / 2);
+
+    ctx.save();
     ctx.beginPath();
-    ctx.moveTo(mx, RULER_TOP);
-    ctx.lineTo(mx - 5.5, RULER_TOP - 9);
-    ctx.lineTo(mx + 5.5, RULER_TOP - 9);
-    ctx.closePath();
-    ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(mx, RULER_TOP);
-    ctx.lineTo(mx, RULER_BOTTOM);
-    ctx.stroke();
+    ctx.rect(LEFT, treeTop - 1, right - LEFT, HEIGHT - treeTop + 1);
+    ctx.clip();
+    // A box's range to a tenth of a cent, or finer as the view narrows.
+    const rangeStep = Math.max(Math.min(0.1, span / 1000), 0.001);
+    for (const b of boxes) {
+      const x0 = xOf(b.lo * max), x1 = xOf(b.hi * max);
+      if (x1 - x0 < 0.5 || x1 < LEFT || x0 > right) continue;
+      const y = rowY(b.depth);
+      drawn.push({ box: b, x0, x1, y });
+      ctx.globalAlpha = selected && !same(b, selected) ? FADED : 1;
+      const h = hueOf(b);
+      ctx.fillStyle = light ? `hsl(${h} 48% 66%)` : `hsl(${h} 40% 34%)`;
+      ctx.fillRect(x0, y, x1 - x0, ROW_H);
+      if (x1 - x0 >= 3) {
+        ctx.strokeStyle = light ? `hsl(${h} 45% 42%)` : `hsl(${h} 50% 58%)`;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(Math.round(x0) + 0.5, y + 0.5, Math.max(0, Math.round(x1) - Math.round(x0) - 1), ROW_H - 1);
+      }
+      label(ctx, b, x0, x1, y, light, rangeStep);
+    }
+    ctx.globalAlpha = 1;
+    if (selected) {
+      const hit = drawn.find((d) => same(d.box, selected!));
+      if (hit) {
+        ctx.strokeStyle = text;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(hit.x0 + 1, hit.y + 1, Math.max(1, hit.x1 - hit.x0 - 2), ROW_H - 2);
+      }
+    }
+    if (hovered && !(selected && same(hovered, selected))) {
+      const hit = drawn.find((d) => same(d.box, hovered!));
+      if (hit) {
+        ctx.strokeStyle = selected ? dim : text;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(hit.x0 + 1, hit.y + 1, Math.max(1, hit.x1 - hit.x0 - 2), ROW_H - 2);
+      }
+    }
+    ctx.restore();
+  }
+
+  /** Steps, then name, then the generators spanned: as much as the box has room for. */
+  function label(
+    ctx: CanvasRenderingContext2D, b: MosBox, x0: number, x1: number, y: number, light: boolean, rangeStep: number,
+  ) {
+    // Centred in the part of the box that is in view.
+    const vx0 = Math.max(x0, LEFT), vx1 = Math.min(x1, LEFT + plotW());
+    const room = vx1 - vx0 - 6;
+    if (room < 10) return;
+    const sig = signatureOf(b);
+    const name = mosInfo(b)?.name;
+    const full = name ? `${sig} (${name})` : sig;
+    const range = `${fmt(b.lo * max, rangeStep)}–${fmt(b.hi * max, rangeStep)}`;
+    const cx = (vx0 + vx1) / 2;
+    ctx.fillStyle = light ? "#11161c" : "#f2f4f7";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const fits = (s: string, px: number, weight = "") => {
+      ctx.font = `${weight}${px}px ${MONO}`;
+      return ctx.measureText(s).width <= room;
+    };
+    if (fits(full, 11, "600 ") && fits(range, 9)) {
+      ctx.font = `600 11px ${MONO}`;
+      ctx.fillText(full, cx, y + 9.5);
+      ctx.font = `9px ${MONO}`;
+      const alpha = ctx.globalAlpha;
+      ctx.globalAlpha = alpha * 0.8;
+      ctx.fillText(range, cx, y + 21);
+      ctx.globalAlpha = alpha;
+      return;
+    }
+    for (const [s, px, weight] of [[full, 11, "600 "], [sig, 11, "600 "], [sig, 9, "600 "], [sig, 7, ""]] as const) {
+      if (fits(s, px, weight)) {
+        ctx.fillText(s, cx, y + ROW_H / 2);
+        return;
+      }
+    }
   }
 
   $effect(() => {
@@ -170,6 +353,11 @@
     void marks;
     void width;
     void themeTick;
+    void depths;
+    void view;
+    void hovered;
+    void selected;
+    void gap;
     draw();
   });
 
@@ -182,40 +370,224 @@
     scheme.addEventListener("change", onScheme);
     // The label font may arrive after the first paint.
     void document.fonts?.ready.then(() => themeTick++);
+    // Not passive: the wheel zooms the ruler, not the page.
+    canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       ro.disconnect();
       scheme.removeEventListener("change", onScheme);
+      canvas.removeEventListener("wheel", onWheel);
     };
   });
 
+  // --- Gliding: the view and the gap eased from where they are to a target. ---
+
+  function stopGlide() {
+    if (viewGlide.id) cancelAnimationFrame(viewGlide.id);
+    viewGlide.id = 0;
+  }
+
+  const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+  const easeOut = (t: number) => 1 - (1 - t) ** 3;
+  const part = (t: number, from: number, to: number) => Math.min(1, Math.max(0, (t - from) / (to - from)));
+
+  /**
+   * Runs `step(t)` for t from 0 to 1 over `ms`, once a frame; at once where
+   * the system asks for less motion. `slot` holds the pending frame, so a new
+   * run in the same slot replaces the old one.
+   */
+  function run(slot: { id: number }, ms: number, step: (t: number) => void) {
+    if (slot.id) cancelAnimationFrame(slot.id);
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const start = performance.now();
+    const frame = (now: number) => {
+      const t = reduced ? 1 : Math.min(1, (now - start) / ms);
+      step(t);
+      slot.id = t === 1 ? 0 : requestAnimationFrame(frame);
+    };
+    slot.id = requestAnimationFrame(frame);
+  }
+
+  function animate(ms: number, step: (t: number) => void) {
+    stopGlide();
+    run(viewGlide, ms, step);
+  }
+
+  /**
+   * The gap opens and closes on its own, so zooming or panning midway (which
+   * stops the view's glide) never leaves it half open.
+   */
+  function moveGap(to: number, ms: number) {
+    const from = gap;
+    run(gapGlide, ms, (t) => (gap = from + (to - from) * easeInOut(t)));
+  }
+
+  /**
+   * Moves the view to [lo, hi]. The span eases in log space and the centre
+   * linearly, so a deep zoom feels even.
+   */
+  function glide(lo: number, hi: number) {
+    const from = { c: (view.lo + view.hi) / 2, s: Math.log(view.hi - view.lo) };
+    const to = { c: (lo + hi) / 2, s: Math.log(hi - lo) };
+    animate(GLIDE_MS, (t) => {
+      const e = easeInOut(t);
+      const span = Math.exp(from.s + (to.s - from.s) * e);
+      const c = from.c + (to.c - from.c) * e;
+      const l = Math.min(max - span, Math.max(0, c - span / 2));
+      view = t === 1 ? { lo, hi } : { lo: l, hi: l + span };
+    });
+  }
+
+  /**
+   * Selects a scale: framed in the middle of the view, filling most of it.
+   *
+   * The glide moves the box on screen rather than the view: its centre slides
+   * to the middle first, in the first half, and its width grows after, from a
+   * little way in to the end. The view follows from where the box is, held
+   * inside the period so the ends of the ruler and rows never come in from
+   * the edges: a box near an end slides only as far as the zoom so far lets
+   * it, and ends as near the middle as it goes.
+   */
+  function select(b: MosBox) {
+    selected = b;
+    const bc = ((b.lo + b.hi) / 2) * max, bw = (b.hi - b.lo) * max;
+    const span = Math.min(max, Math.max(MIN_SPAN, bw / FRAME));
+    const lo = Math.min(max - span, Math.max(0, bc - span / 2)), hi = lo + span;
+    const pw = plotW();
+    // The box's centre (screen x) and width (px), now and at the end.
+    const c0 = xOf(bc), w0 = (bw * pw) / (view.hi - view.lo);
+    const c1 = LEFT + ((bc - lo) / span) * pw, w1 = (bw * pw) / span;
+    moveGap(SELECTED_GAP, SELECT_MS);
+    animate(SELECT_MS, (t) => {
+      const ec = easeOut(part(t, 0, 0.5)), ew = easeInOut(part(t, 0.15, 1));
+      const c = c0 + (c1 - c0) * ec, w = Math.exp(Math.log(w0) + (Math.log(w1) - Math.log(w0)) * ew);
+      const s = Math.min(max, (bw * pw) / w);
+      const l = Math.min(max - s, Math.max(0, bc - ((c - LEFT) / pw) * s));
+      view = t === 1 ? { lo, hi } : { lo: l, hi: l + s };
+    });
+  }
+
+  function deselect() {
+    if (!selected) return;
+    selected = null;
+    moveGap(0, GLIDE_MS);
+  }
+
+  function wholePeriod() {
+    glide(0, max);
+  }
+
+  /** The view zoomed by `factor` about `at` cents, kept within the period. */
+  function zoom(factor: number, at: number) {
+    stopGlide();
+    const span = Math.min(max, Math.max(MIN_SPAN, (view.hi - view.lo) * factor));
+    const t = (at - view.lo) / (view.hi - view.lo);
+    const lo = Math.min(max - span, Math.max(0, at - t * span));
+    view = { lo, hi: lo + span };
+  }
+
+  function pan(cents: number) {
+    stopGlide();
+    const span = view.hi - view.lo;
+    const lo = Math.min(max - span, Math.max(0, view.lo + cents));
+    view = { lo, hi: lo + span };
+  }
+
+  function onWheel(e: WheelEvent) {
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1; // lines, pages
+    const dx = e.deltaX * unit, dy = e.deltaY * unit;
+    if (Math.abs(dx) > Math.abs(dy)) {
+      pan((dx / plotW()) * (view.hi - view.lo));
+      return;
+    }
+    const x = Math.min(LEFT + plotW(), Math.max(LEFT, localX(e.clientX)));
+    zoom(Math.exp(dy * 0.002), centsOfX(x));
+  }
+
+  /** Whether a point is in the gap opened over the rows while a scale is selected. */
+  const inGap = (y: number) => selected !== null && y >= RULER_BOTTOM + marksH && y < treeTop;
+
+  /** The box under a point on the canvas, if any. */
+  function boxAt(x: number, y: number): MosBox | null {
+    if (depths === 0 || y < treeTop) return null;
+    return drawn.find((d) => y >= d.y && y < d.y + ROW_H && x >= d.x0 && x < d.x1)?.box ?? null;
+  }
+
   function onDown(e: PointerEvent) {
     if (e.button !== 0) return;
+    // The gap opened over the rows: a click there lets go of the scale and
+    // goes back to the whole period.
+    if (inGap(localY(e.clientY))) {
+      deselect();
+      wholePeriod();
+      return;
+    }
+    // In the rows of scales a click on a box sets the generator and selects
+    // the scale; anywhere else there does nothing.
+    if (depths > 0 && localY(e.clientY) >= treeTop - TREE_GAP / 2) {
+      const b = boxAt(localX(e.clientX), localY(e.clientY));
+      if (b) {
+        onchange(centsAt(e.clientX));
+        select(b);
+      }
+      return;
+    }
     canvas.setPointerCapture(e.pointerId);
     dragging = true;
     onchange(centsAt(e.clientX));
   }
   function onMove(e: PointerEvent) {
-    if (dragging) onchange(centsAt(e.clientX));
+    if (dragging) {
+      onchange(centsAt(e.clientX));
+      return;
+    }
+    overGap = inGap(localY(e.clientY));
+    const b = boxAt(localX(e.clientX), localY(e.clientY));
+    if (b === hovered || (b && hovered && same(b, hovered))) return;
+    hovered = b;
+    const name = b && mosInfo(b)?.name;
+    canvas.title = b
+      ? `${signatureOf(b)}${name ? ` (${name})` : ""}, depth ${b.depth}: ${(b.lo * max).toFixed(3)}¢ to ${(b.hi * max).toFixed(3)}¢`
+      : "";
   }
   function onUp(e: PointerEvent) {
     dragging = false;
     if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
   }
+  function onLeave() {
+    if (!dragging) hovered = null;
+    overGap = false;
+  }
 
-  // Arrow keys: a tenth of a cent, or a whole cent with Shift.
+  // Arrow keys: a tenth of a cent, or a whole cent with Shift. + and − zoom
+  // about the marker; 0 shows the whole period again; Escape lets go of a
+  // selected scale.
   function onKey(e: KeyboardEvent) {
+    if (e.key === "Escape" && selected) {
+      e.preventDefault();
+      deselect();
+      return;
+    }
+    if (e.key === "+" || e.key === "=" || e.key === "-" || e.key === "0") {
+      e.preventDefault();
+      if (e.key === "0") wholePeriod();
+      else zoom(e.key === "-" ? 1.5 : 1 / 1.5, value);
+      return;
+    }
     const dir = e.key === "ArrowRight" || e.key === "ArrowUp" ? 1
       : e.key === "ArrowLeft" || e.key === "ArrowDown" ? -1 : 0;
     if (dir === 0) return;
     e.preventDefault();
     onchange(clamp(value + dir * (e.shiftKey ? 1 : 0.1)));
   }
+
+  const zoomed = $derived(view.hi - view.lo < max - 1e-9);
 </script>
 
 <canvas
   bind:this={canvas}
   class="block w-full select-none"
-  style="height: {HEIGHT}px; touch-action: none; cursor: {dragging ? 'ew-resize' : 'crosshair'}"
+  style="height: {HEIGHT}px; touch-action: none; cursor: {dragging ? 'ew-resize' : hovered || overGap ? 'pointer' : 'crosshair'}"
   role="slider"
   tabindex="0"
   aria-label="Generator in cents"
@@ -227,5 +599,13 @@
   onpointermove={onMove}
   onpointerup={onUp}
   onpointercancel={onUp}
+  onpointerleave={onLeave}
   onkeydown={onKey}
 ></canvas>
+<div class="mt-1 flex min-h-6 items-center gap-3 text-xs" style="color: var(--text-dim)">
+  <span>Scroll to zoom about the pointer, sideways to pan.</span>
+  {#if zoomed}
+    <span class="mono">{view.lo.toFixed(2)}¢ to {view.hi.toFixed(2)}¢</span>
+    <button class="btn text-xs" style="padding: 1px 8px" onclick={wholePeriod}>Whole period</button>
+  {/if}
+</div>

@@ -1750,6 +1750,47 @@ section("22. presets: notes stored as pitches; format 1 read and converted");
      "anything without colours is not a preset");
 }
 
+// --- 23. the MOS tree under the ruler --------------------------------------------
+
+section("23. MOS tree: every depth's boxes agree with Xentonal's descent");
+{
+  const { mosBoxes, mosInfo } = await import("../src/lib/mosTree.ts");
+  const { Tuning: XtTuning, Mos: XtMos } = await import("../src/lib/xentonal/index.ts");
+  const D = 10, boxes = mosBoxes(D);
+  ok([1, 2, 5, 10].every((d) => boxes.filter((b) => b.depth === d).length === 2 ** d) &&
+     [1, 2, 5, 10].every((d) => boxes.filter((b) => b.depth === d).reduce((w, b) => w + b.hi - b.lo, 0) > 1 - 1e-12),
+     "each depth d is 2^d boxes tiling the whole period");
+  // Xentonal folds a generator under half the period onto its complement: the
+  // same scale, with L and R swapped, so the next move is held to it above half.
+  let bad = 0, n = 0, example = "";
+  for (let i = 1; i < 2000; i++) {
+    const g = (1200 * (i + 0.37)) / 2000;
+    const t = XtTuning.fromCents(1200, g);
+    for (let d = 1; d <= D; d++) {
+      const m = XtMos.fromTuning(t, d);
+      const sig = m?.signature;
+      if (!sig) continue;
+      const hit = boxes.filter((b) => b.depth === d && b.lo * 1200 < g && g < b.hi * 1200);
+      n++;
+      if (hit.length !== 1 || hit[0].large !== sig.large || hit[0].small !== sig.small || (g > 600 && hit[0].next !== m.next)) {
+        bad++;
+        example ||= `${g}¢ depth ${d}`;
+      }
+    }
+  }
+  ok(bad === 0 && n > 15000, `${n} generators and depths fall in exactly one box, of Xentonal's scale`, example);
+  const diatonic = boxes.find((b) => b.depth === 4 && b.large === 5 && b.small === 2 && b.lo > 0.5);
+  ok(diatonic && Math.abs(diatonic.lo * 1200 - 4800 / 7) < 1e-9 && Math.abs(diatonic.hi * 1200 - 720) < 1e-9 &&
+     mosInfo(diatonic)?.name === "Diatonic", "5L 2s is the box from 4\\7 to 3\\5, named Diatonic");
+  {
+    const narrow = mosBoxes(10, 0.58, 0.59, 0.001), key = (b) => `${b.depth} ${b.lo} ${b.hi}`;
+    const got = new Set(narrow.map(key));
+    const wanted = boxes.filter((b) => b.hi > 0.58 && b.lo < 0.59 && b.hi - b.lo >= 0.002);
+    ok(wanted.every((b) => got.has(key(b))) && narrow.length < boxes.length / 20,
+       "a narrow view walks only near the boxes that show in it, and misses none", `${narrow.length} of ${boxes.length}`);
+  }
+}
+
 // --- summary ---------------------------------------------------------------
 
 console.log(

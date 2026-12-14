@@ -58,7 +58,8 @@ Copy JSON, Import and Send to board beneath.
 Below that, in the order each depends on the last: the **tuning** — a period
 (2/1, 1\2 to 1\7 of the octave, or 3/1 to 8/1), a generator (a row of common
 EDOs and a list of the rest, offered when the period is 2/1, plus a ruler over
-the whole period and a cents box, all showing and setting the same number), a
+the whole period and a cents box, all showing and setting the same number), the
+**MOS tree** under the ruler (below), a
 depth with − and + that names the scale it gives ("5L 2s", "12 notes, equal"),
 and concert pitch as a note and a frequency; the **layout**, picked from live icons — 2×2 board tilings drawn in
 the preset's own colour rows — with the interval each direction makes, the
@@ -302,6 +303,29 @@ Presets saved before periods and depths held `{ kind: "edo" }` or
 `{ kind: "fifth" }`; `normaliseTuning` reads them as a fifth of the octave at
 depth 4.
 
+**The MOS tree.** Under the generator ruler is a row for each depth from 1 to
+10, cut into boxes: each box covers the generators that give one scale at that
+depth (`mosBoxes` in `src/lib/mosTree.ts`). A node of the descent covers the
+generators between its two Stern–Brocot bounds, and its mediant splits that
+range in two, one half for each next move. That gives 2^d boxes at depth d. The
+red marker runs down through every row, so the scale at each depth sits under
+it. A box labels itself as far as it has room: first its steps ("5L 2s"), then
+the name from `src/data/mos-catalog.json` ("5L 2s (Diatonic)"), then on a
+second line the generators it spans. The names are TAMNAMS's, keyed by
+signature, and are meant to be edited and grown. Scrolling zooms the ruler and
+the rows together about the pointer, down to half a cent across. Scrolling
+sideways pans; + and − zoom about the marker, and 0 or **Whole period** goes
+back to the whole period. Hovering outlines a box and its tooltip gives the
+box in full. Clicking a box sets the generator where you clicked, as the ruler
+does, and selects that scale. The view then glides to centre the box at 85% of
+the width: the box slides to the middle first, and the zoom does most of its
+work after. The view never reaches past an end of the period, so a box near an
+end slides only as fast as the zoom lets it. The
+other boxes fade, and the rows drop to open a gap under the ruler, kept for
+controls to come. Clicking the gap lets go of the scale,
+goes back to the whole period and closes the gap; Escape lets go and closes the
+gap but keeps the zoom.
+
 ### Layouts
 
 A layout is two keys and what each plays (`layoutKeys` in `tuning.ts`), handed
@@ -436,7 +460,7 @@ languages and a wire format:
 | Command | What it proves |
 |---------|----------------|
 | `npm run check` | `svelte-check`: types across the app |
-| `npm run check:tuning` | that Xentonal says what meantonal, an independent speller, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation (every period at every depth to 8 laid out and sent, the scale each depth names, old presets' tunings read in), the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping, Scala files, layouts across tunings and depths (which step each key plays, Wicki-Hayden's tie, names agreeing with sounds, custom layouts, including finer and smaller lattices), note names (every key in the diatonic as meantonal spells it, every name in eight scales reading back to its pitch, one pitch named in several scales, concert pitch named in any scale), colours in any scale (rows as chroma levels either way the chain runs, piano runs, wrapping in rows of any size, landmarks on any letter) and the naming depth (the diatonic found at any depth played, pentatonic and chromatic keys spelled as meantonal spells them, depths asked for, and colours and frames unchanged by any of it) and presets (format 2 read back exactly, format 1's names, tunings and landmarks converted, custom layouts stored as intervals read as vectors). 24,026 assertions |
+| `npm run check:tuning` | that Xentonal says what meantonal, an independent speller, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation (every period at every depth to 8 laid out and sent, the scale each depth names, old presets' tunings read in), the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping, Scala files, layouts across tunings and depths (which step each key plays, Wicki-Hayden's tie, names agreeing with sounds, custom layouts, including finer and smaller lattices), note names (every key in the diatonic as meantonal spells it, every name in eight scales reading back to its pitch, one pitch named in several scales, concert pitch named in any scale), colours in any scale (rows as chroma levels either way the chain runs, piano runs, wrapping in rows of any size, landmarks on any letter) and the naming depth (the diatonic found at any depth played, pentatonic and chromatic keys spelled as meantonal spells them, depths asked for, and colours and frames unchanged by any of it) and presets (format 2 read back exactly, format 1's names, tunings and landmarks converted, custom layouts stored as intervals read as vectors) and the MOS tree (every depth to 10 tiling the period, and the box each of 19,983 generators and depths falls in is Xentonal's scale). 24,030 assertions |
 | `npm run check:firmware` | compiles `../Core/Src/xtmap.c` and `xentonal.h` **untouched** into a host program, feeds it the app's own `X` and `Y` frames — every offered EDO and historical meantones, meantone at other depths, and tunings on 3/1, 5/1, 8/1, 1\2 and 1\7 of the octave; three layouts and four custom ones (one playing pitches between the scale's, one with its step vectors in line), six rotations, three anchors and concert pitches, two bend ranges, ten colour schemes with landmarks on letters up to the mask's 32nd — and requires every key to agree **bit for bit**: the float32 cents, the note, the bend and the colour. 5,827,500 keys of pitch and 10,479,140 of colour, plus the board's built-in defaults byte for byte against the app's default preset |
 | `npm run check:scala` | extracts `mapped_for_xy` and its helpers **verbatim** from `../Core/Src/main.c`, compiles them with clang, and checks every key of a four-board grid gets the channel and note the app expects over EDOs 7 to 72, three layouts and a custom one that plays pitches between the EDO's, six rotations and two anchors — 53,568 keys — plus four validation cases |
 
@@ -469,6 +493,8 @@ keys in the wrong places rather than an error.
 | `src/lib/colorMaps.ts` | colour semantics along the scale's chain (rows, piano, partitions, wrap, landmarks), `generateColorAt`, `colourFrame` (`Y`) |
 | `src/lib/xentonal/` | Xentonal's TypeScript port, copied in by `../tools/sync-xentonal.sh`; not edited here |
 | `src/lib/autoColors.ts` | colours worked out from the width of the fifth |
+| `src/lib/mosTree.ts` | the MOS tree under the generator ruler: each depth's scales as boxes over the generators that give them (`mosBoxes`), and their catalogue entries (`mosInfo`) |
+| `src/data/mos-catalog.json` | names of scales by signature (`"5L 2s": { "name": "Diatonic" }`), to grow into a catalogue of more about each |
 | `src/lib/presetFormat.ts` | what a preset is, the default one, and reading one in format 2 or converting format 1 (`readPreset`) |
 | `src/lib/presets.svelte.ts` | the preset store, persistence, push orchestration, version gates |
 | `src/lib/mesh.svelte.ts` | `T`/`MESH` parsing, the grid model |

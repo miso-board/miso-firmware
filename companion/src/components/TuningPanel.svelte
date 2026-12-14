@@ -32,6 +32,8 @@
   const OTHER_EDOS = SELECTABLE_EDOS.filter((e) => !(FEATURED_EDOS as readonly number[]).includes(e));
   const fifthSteps = (edo: number) => Math.round(Math.log2(1.5) * edo);
   const edoFifth = (edo: number) => (fifthSteps(edo) * 1200) / edo;
+  // Depths of MOS scales shown under the ruler: 10 for now, scales of up to 144 notes.
+  const MOS_DEPTHS = 10;
   const RULER_MARKS = FEATURED_EDOS.map((edo) => ({ cents: edoFifth(edo), label: String(edo) }));
 
   const gen = $derived(activePreset().pitch.generator);
@@ -316,7 +318,7 @@
   </div>
 
   <div class="mt-3">
-    <GeneratorRuler value={generator} max={period} marks={octave ? RULER_MARKS : []} onchange={setGenerator} />
+    <GeneratorRuler value={generator} max={period} marks={octave ? RULER_MARKS : []} depths={MOS_DEPTHS} onchange={setGenerator} />
   </div>
 
   <div class="mt-3 flex flex-wrap items-end gap-x-6 gap-y-3">
