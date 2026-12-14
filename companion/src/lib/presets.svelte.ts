@@ -27,18 +27,23 @@ import {
   REFERENCE_HZ_MIN,
   defaultPitchMap,
   pitchFrame,
+  renameNote,
+  scaleOf,
+  hasDiatonicLetters,
   type PitchGenerator,
+  type Tuning,
   type PitchMap,
 } from "./tuning";
 import {
-  FIFTHS_LETTERS,
-  LIGHTEN_DEFAULT,
   PARTITIONS_MAX,
   PARTITION_WIDTH_MAX,
   colourFrame,
   coloursFromLedArray,
+  chainShape,
+  normaliseLandmarks,
   edoWrap,
   wrapPeriod,
+  wrapSizeOf,
   defaultGenerator,
   rgbForBoard,
   type ColorLayer,
@@ -193,8 +198,6 @@ function normaliseColorGenerator(raw: any): GeneratorParams {
     ? raw.palette.filter((c: unknown) => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c))
     : [];
   const isHex = (c: unknown): c is string => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c);
-  const percent = (v: unknown): number =>
-    Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(Number(v)))) : LIGHTEN_DEFAULT;
   const partitions = (Array.isArray(raw.partitions) ? raw.partitions : [])
     .filter((p: any) => p && isHex(p.color) && Number.isFinite(p.width))
     .slice(0, PARTITIONS_MAX)
@@ -226,24 +229,17 @@ function normaliseColorGenerator(raw: any): GeneratorParams {
         : d.piano.centreAccidental,
     },
     partitions,
-    anchorLetter: letter >= 0 && letter < FIFTHS_LETTERS.length ? letter : 0,
+    // Any natural of any scale: it is taken modulo the scale's size.
+    anchorLetter: letter >= 0 && letter < 1000 ? letter : 0,
     anchorPartition:
       anchorPartition >= 0 && anchorPartition < partitions.length ? anchorPartition : 0,
     palette: palette.length ? palette : d.palette,
     startAccidental: Number.isFinite(raw.startAccidental) ? Number(raw.startAccidental) : d.startAccidental,
     brightness: Number.isFinite(raw.brightness) ? Number(raw.brightness) : d.brightness,
-    lightenCDE: raw.lightenCDE === true,
-    lightenLetter: raw.lightenLetter === true,
-    lightenLetterIndex:
-      Number.isInteger(raw.lightenLetterIndex) && raw.lightenLetterIndex >= 0 && raw.lightenLetterIndex < 7
-        ? raw.lightenLetterIndex
-        : 0,
-    // One amount per landmark. `lightenAmount` is the single shared one that
-    // presets saved before they were separated carry; it seeds both.
-    lightenCDEAmount: percent(raw.lightenCDEAmount ?? raw.lightenAmount),
-    lightenLetterAmount: percent(raw.lightenLetterAmount ?? raw.lightenAmount),
+    landmarks: normaliseLandmarks(raw),
   };
 }
+
 
 function normalisePitch(raw: any): PitchMap {
   const m = defaultPitchMap();
@@ -396,14 +392,30 @@ export function updateColorGenerator(patch: Partial<GeneratorParams>): void {
  */
 export function updatePitchGenerator(patch: Partial<PitchGenerator>): void {
   const m = activePitch();
-  m.generator = { ...m.generator, ...patch };
   const movesRows =
-    "layout" in patch || "rotation" in patch || "anchorNote" in patch || "anchorKey" in patch;
+    "layout" in patch || "rotation" in patch || "anchorNote" in patch || "anchorKey" in patch ||
+    // Colours follow the scale's chain and letters, so a new scale recolours.
+    ("tuning" in patch && scaleShape(m.generator.tuning) !== scaleShape(patch.tuning!));
+  // Notes are named in the scale, so a new scale renames them: the anchor key
+  // and the concert pitch keep their pitches under their new names.
+  if (patch.tuning && !("anchorNote" in patch)) {
+    patch = { ...patch, anchorNote: renameNote(m.generator.tuning, patch.tuning, m.generator.anchorNote) };
+  }
+  if (patch.tuning && !("referenceNote" in patch)) {
+    patch = { ...patch, referenceNote: renameNote(m.generator.tuning, patch.tuning, m.generator.referenceNote) };
+  }
+  m.generator = { ...m.generator, ...patch };
   // A scheme that follows the tuning changes colour with it — the one case
   // where retuning does have to reach the LEDs.
   const grown = "tuning" in patch && growRowsForWrap();
   const recoloured = "tuning" in patch && recolourFromTuning();
   schedulePush({ pitch: true, colors: movesRows || recoloured || grown });
+}
+
+/** What a tuning's scale is, as far as colours are concerned: its steps, and whether it is the diatonic. */
+function scaleShape(t: Tuning): string {
+  const mos = scaleOf(t);
+  return JSON.stringify([mos?.m ?? null, hasDiatonicLetters(t), wrapSizeOf(t)]);
 }
 
 /**
@@ -415,7 +427,7 @@ function growRowsForWrap(): boolean {
   const g = activeColors().generator;
   const period = wrapPeriod(g, activePitch().generator);
   if (period === null) return false;
-  const grown = rowsForWrap(g, edoWrap(period).accidentals);
+  const grown = rowsForWrap(g, edoWrap(period, chainShape(activePitch().generator.tuning)).accidentals);
   if (!grown) return false;
   activeColors().generator = { ...g, ...grown };
   return true;

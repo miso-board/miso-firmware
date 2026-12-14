@@ -467,19 +467,23 @@ section("10. colour partitions: accidental rows are a special case; 7 + 5 repeat
 {
   const {
     defaultGenerator, generateColorAt, partitionsFromAccidentals, partitionIndexAt,
-    colourFrame, fifthsOf, fifthsName,
+    colourFrame, chainName,
   } = await import("../src/lib/colorMaps.ts");
+  const { DEFAULT_TUNING } = await import("../src/lib/tuning.ts");
+  // A meantonal pitch's place on the chain of fifths, worked out independently.
+  const fifthsOf = (p) => p.chroma + 1;
 
   ok(fifthsOf(SPN.toPitch("F4")) === 0 && fifthsOf(SPN.toPitch("F#4")) === 7 &&
      fifthsOf(SPN.toPitch("Bb4")) === -1, "fifths position: F = 0, F♯ = 7, B♭ = −1");
-  ok(fifthsName(0) === "F" && fifthsName(6) === "B" && fifthsName(7) === "F♯" &&
-     fifthsName(-1) === "B♭", "fifths positions are named correctly");
+  const name = (i) => chainName(DEFAULT_TUNING, i);
+  ok(name(0) === "F" && name(6) === "B" && name(7) === "F♯" && name(-1) === "B♭" && name(-8) === "B♭♭",
+     "chain positions are named as the diatonic names them");
 
   // Saying the accidental scheme as partitions must not move a single colour,
   // and must still be something one frame can carry.
   for (const startAccidental of [-2, 0, 1, -7]) {
     for (const palette of [["#fa1414"], ["#fa1414", "#32fa32"], defaultGenerator().palette]) {
-      const acc = { ...defaultGenerator(), palette, startAccidental, lightenCDE: true };
+      const acc = { ...defaultGenerator(), palette, startAccidental };
       const part = { ...acc, scheme: "partitions", ...partitionsFromAccidentals(acc) };
       for (const id of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
         const g = pitchMapFor({ layout: id }).generator;
@@ -519,34 +523,40 @@ section("10. colour partitions: accidental rows are a special case; 7 + 5 repeat
        "eight partitions fit the frame, nine do not");
   }
 
-  // The landmark tint: a set of letters and how far toward white.
+  // The landmark tint: each layout's own set of letters, and how far toward white.
   {
-    const { lightenMask } = await import("../src/lib/colorMaps.ts");
+    const { lightenMask, lightenPercent, defaultLandmarks } = await import("../src/lib/colorMaps.ts");
     const bos = defaultPitchMap().generator;
     const wh = pitchMapFor({ layout: "wicki-hayden" }).generator;
-    const g = { ...defaultGenerator(), lightenCDE: true, lightenLetter: true, lightenLetterIndex: 4,
-                lightenCDEAmount: 60, lightenLetterAmount: 60 };
-    ok(lightenMask(g, "wicki-hayden") === 0b0000111, "Wicki-Hayden's landmark is C D E");
-    ok(lightenMask(g, "bosanquet") === 0b0010000, "Bosanquet's is the one chosen letter (G)");
-    ok(lightenMask(g, "harmonic-table") === 0, "the Harmonic Table has none");
-    {
-      const { lightenPercent } = await import("../src/lib/colorMaps.ts");
-      const two = { ...g, lightenCDEAmount: 20, lightenLetterAmount: 80 };
-      ok(lightenPercent(two, "wicki-hayden") === 20 && lightenPercent(two, "bosanquet") === 80,
-         "each landmark keeps its own amount");
-    }
-    ok(lightenMask({ ...g, lightenCDE: false }, "wicki-hayden") === 0 &&
-       lightenMask({ ...g, lightenLetter: false }, "bosanquet") === 0,
+    const marks = defaultLandmarks();
+    const g = { ...defaultGenerator(), landmarks: {
+      ...marks,
+      "wicki-hayden": { ...marks["wicki-hayden"], on: true, amount: 60 },
+      bosanquet: { on: true, letters: [1], amount: 60 },
+    } };
+    // Letters are counted from the reference's, F: F G A B C D E = 0..6.
+    ok(lightenMask(g, "wicki-hayden", 7) === 0b1110000, "Wicki-Hayden's landmark starts as C D E (bits 4–6 from F)");
+    ok(lightenMask(g, "bosanquet", 7) === 0b0000010, "Bosanquet's is the letter chosen (G, bit 1)");
+    ok(lightenMask(g, "harmonic-table", 7) === 0 && marks["harmonic-table"].letters.join() === "4",
+       "the Harmonic Table has its own, off to start with, on C");
+    const two = { ...g, landmarks: { ...g.landmarks, "wicki-hayden": { ...g.landmarks["wicki-hayden"], amount: 20 },
+                                     bosanquet: { ...g.landmarks.bosanquet, amount: 80 } } };
+    ok(lightenPercent(two, "wicki-hayden") === 20 && lightenPercent(two, "bosanquet") === 80,
+       "each landmark keeps its own amount");
+    const off = { ...g, landmarks: { ...g.landmarks, bosanquet: { ...g.landmarks.bosanquet, on: false } } };
+    ok(lightenMask(off, "bosanquet", 7) === 0 && lightenMask(off, "wicki-hayden", 7) !== 0,
        "each landmark has its own switch");
-    // In the frame the letters are counted from F, as Xentonal counts them:
-    // F G A B C D E = bits 0..6.
+    const wide = { ...g, landmarks: { ...g.landmarks, bosanquet: { on: true, letters: [0, 6, 7, 11, 31], amount: 50 } } };
+    ok(lightenMask(wide, "bosanquet", 7) === 0b1000001 && lightenMask(wide, "bosanquet", 12) === 0b100011000001 &&
+       lightenMask(wide, "bosanquet", 40) === 0b100011000001 + 2 ** 31,
+       "letters the scale does not have are dropped; the mask runs to 32 letters");
     const mask = (f) => new DataView(f.buffer).getUint32(49, true);
     const f = colourFrame(g, bos), w = colourFrame(g, wh);
     ok(f !== null && mask(f) === 0b0000010 && f[53] === 60, "Bosanquet's G goes as bit 1 from F, at 60%",
        f ? mask(f).toString(2) : "no frame");
     ok(w !== null && mask(w) === 0b1110000 && w[53] === 60, "Wicki-Hayden's C D E go as bits 4–6 from F",
        w ? mask(w).toString(2) : "no frame");
-    ok(mask(colourFrame({ ...g, lightenLetter: false }, bos)) === 0, "no landmark is an empty mask");
+    ok(mask(colourFrame(off, bos)) === 0, "no landmark is an empty mask");
   }
 
   // The piano scheme is seven-then-five on F; with the centre keys on, D and
@@ -615,8 +625,10 @@ section("11. concert pitch: the reference note lands on its frequency, here and 
      "A4 = 440 in 12-TET is the same statement as the default");
   ok(Math.abs(referenceOffsetCents(edoTuning(31), { note: "A4", hz: 440 })) > 1,
      "…but in 31-EDO it is a different one");
-  ok(referenceError({ note: "H4", hz: 440 }) !== null && referenceError({ note: "A4", hz: 0 }) !== null,
+  ok(referenceError({ note: "H4", hz: 440 }, edoTuning(31)) !== null && referenceError({ note: "A4", hz: 0 }) !== null,
      "a bad note name or frequency is refused");
+  ok(referenceError({ note: "H4", hz: 440 }) === null,
+     "…the name only against a scale, since it is the scale that names the notes");
   ok(referenceOffsetCents(edoTuning(31), { note: "H4", hz: 440 }) === 0,
      "…and changes nothing");
 
@@ -1171,7 +1183,7 @@ section("17. Scala output: each key's channel and note, and the .scl/.kbm files 
 section("18. layouts: worked out from the scale, the Harmonic Table where it means it, custom intervals");
 {
   const { wickiOffset, harmonicTableAvailable, layoutAsCustom, customLayoutError, layoutMatrix, stepName,
-          DEFAULT_CUSTOM_LAYOUT, rotateStep } = await import("../src/lib/tuning.ts");
+          DEFAULT_CUSTOM_LAYOUT, rotateStep, pitchName } = await import("../src/lib/tuning.ts");
   const { Interval: XtInterval } = await import("../src/lib/xentonal/index.ts");
 
   ok(wickiOffset(5, 2) === -2 && wickiOffset(7, 5) === -1 && wickiOffset(12, 7) === -1 && wickiOffset(2, 3) === 0,
@@ -1197,7 +1209,8 @@ section("18. layouts: worked out from the scale, the Harmonic Table where it mea
       const more = xMore ? "1,0" : "0,1", less = xMore ? "0,1" : "1,0";
       const tag = `${JSON.stringify(tuning.generator)} on ${JSON.stringify(tuning.period)} depth ${depth} (${scaleSignature(mos)})`;
       const stepsAt = (layout, x, y, rotation = 0) => {
-        const g = pitchMapFor({ tuning, layout, rotation, anchorNote: "F4", anchorKey: [0, 0] }).generator;
+        // The reference on the origin: F4 in the diatonic, A4 in any other scale.
+        const g = pitchMapFor({ tuning, layout, rotation, anchorNote: pitchName(tuning, { p: 0, g: 0 }), anchorKey: [0, 0] }).generator;
         const geo = xtGeometry(g);
         const u = geo.layout.pitch({ x, y });
         const st = geo.mos.toSteps(new XtInterval(u.p, u.g));
@@ -1209,7 +1222,7 @@ section("18. layouts: worked out from the scale, the Harmonic Table where it mea
       ok(stepsAt("wicki-hayden", 1, 0) === more && stepsAt("wicki-hayden", k, -1) === less,
          `${tag}: Wicki-Hayden has it east and the other on (${k}, −1)`);
       if (nLess === 1) {
-        const g = pitchMapFor({ tuning, layout: "wicki-hayden", anchorNote: "F4", anchorKey: [0, 0] }).generator;
+        const g = pitchMapFor({ tuning, layout: "wicki-hayden", anchorNote: pitchName(tuning, { p: 0, g: 0 }), anchorKey: [0, 0] }).generator;
         const u = xtGeometry(g).layout.pitch({ x: 0, y: -1 });
         ok(u.p === 1 && u.g === 0, `${tag}: Wicki-Hayden puts the period up-left`, `${u.p},${u.g}`);
       }
@@ -1278,6 +1291,252 @@ section("18. layouts: worked out from the scale, the Harmonic Table where it mea
     const w = pitchMapFor({ tuning: { ...edoTuning(12), depth: 5 } }).generator;
     ok(/^1 step · 100\.0¢$/.test(stepName(w, 1, 0)), "12 equal notes: east is one step of 100¢", stepName(w, 1, 0));
     ok(stepName(pitchMapFor({}).generator, 1, 0) === "whole tone", "the diatonic keeps meantonal's names");
+  }
+}
+
+// --- 19. names from the scale ---------------------------------------------------
+
+section("19. names: the diatonic as everyone names it, any other scale lettered from the reference");
+{
+  const { pitchName, pitchOfName, renameNote, letterName, keyName, anchorNoteError, referenceError,
+          referenceCents, xtTuning, hasDiatonicLetters, hzOfMidiCents } = await import("../src/lib/tuning.ts");
+
+  // In the diatonic every key is named exactly as meantonal spells it.
+  for (const tuning of [edoTuning(31), edoTuning(12), fifthTuning(696.578), edoTuning(7)]) {
+    for (const layout of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
+      for (const anchorNote of ["D4", "F#3", "Bb5"]) {
+        const g = pitchMapFor({ tuning, layout, anchorNote, rotation: 2 }).generator;
+        let same = true, first = "";
+        for (const [x, y] of gridCoords(3)) {
+          const a = keyName(g, x, y), b = noteName(generatePitchAt(g, x, y));
+          if (a !== b && same) { same = false; first = `${x},${y}: ${a} vs ${b}`; }
+        }
+        ok(same, `${JSON.stringify(tuning.generator)} ${layout} ${anchorNote}: every key named as meantonal spells it`, first);
+      }
+    }
+  }
+  ok(hasDiatonicLetters(edoTuning(7)) && !hasDiatonicLetters(fifthTuning(680)) &&
+     !hasDiatonicLetters({ ...edoTuning(31), depth: 5 }),
+     "7-EDO keeps the diatonic's letters; 2L 5s and 7L 5s get their own");
+
+  // Every pitch has one name, and the name gives the pitch back.
+  const SCALES = [
+    edoTuning(31), { ...edoTuning(31), depth: 5 }, { ...edoTuning(12), depth: 5 }, fifthTuning(680),
+    { period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 440 }, depth: 5 },
+    { period: OCTAVE, generator: { kind: "cents", cents: 234.5 }, depth: 6 },
+    { period: { kind: "division", parts: 2 }, generator: { kind: "cents", cents: 105 }, depth: 4 },
+    { ...edoTuning(31), depth: 0 },
+  ];
+  for (const t of SCALES) {
+    let round = true, first = "";
+    const seen = new Set();
+    for (let p = -3; p <= 3; p++) for (let g = -30; g <= 30; g++) {
+      const name = pitchName(t, { p, g });
+      const back = name && pitchOfName(t, name);
+      if (!back || back.p !== p || back.g !== g) { if (round) first = `${p},${g} → ${name} → ${back?.p},${back?.g}`; round = false; }
+      seen.add(name);
+    }
+    ok(round && seen.size === 7 * 61, `${JSON.stringify(t)}: every pitch has its own name, and it reads back`, first);
+  }
+
+  const t75 = { ...edoTuning(31), depth: 5 };
+  ok(pitchName(t75, { p: 0, g: 0 }) === "A4" && letterName(t75, 1) === "B" && letterName(t75, 11) === "L" &&
+     pitchName(t75, { p: 1, g: 0 }) === "A5" && pitchName(t75, { p: -1, g: 0 }) === "A3",
+     "7L 5s: the reference is A4, the letters run A to L, the number counts periods");
+  ok(pitchName(edoTuning(31), { p: 0, g: 0 }) === "F4" && pitchName(edoTuning(31), { p: 0, g: 1 }) === "C5" &&
+     pitchName(edoTuning(31), { p: 1, g: -1 }) === "B♭4",
+     "the diatonic: the reference is F4, a fifth above it C5, a fourth B♭4");
+  ok(letterName(t75, 25) === "Z" && letterName(t75, 26) === "AA" && letterName(t75, 27) === "AB",
+     "past Z the letters go on AA, AB …");
+  {
+    const deep = { period: OCTAVE, generator: { kind: "cents", cents: 1200 / ((1 + Math.sqrt(5)) / 2) }, depth: 8 };
+    const n = scaleOf(deep).notes;
+    const aa = pitchOfName(deep, "AA4");
+    ok(n > 26 && aa !== null && pitchName(deep, aa) === "AA4", `a ${n}-note scale names its 27th letter AA`);
+  }
+
+  const d = edoTuning(31);
+  ok(["F#4", "F♯4", "Gb4", "G♭4", "Fx4", "F𝄪4", "Bbb3", "B𝄫3", "F♯⁴4", "B♭¹²3", "C-1"].map((n) => pitchOfName(d, n) !== null).every(Boolean),
+     "names take # b x and ♯ ♭ 𝄪 𝄫, ♯ⁿ, and negative octaves");
+  ok(pitchOfName(d, "Fx4").g === pitchOfName(d, "F##4").g && pitchOfName(d, "F♯⁴4").g === pitchOfName(d, "F####4").g,
+     "…and they mean the same thing written either way");
+  ok(["H4", "F4#", "", "F", "4", "f#x"].every((n) => pitchOfName(d, n) === null), "nonsense is refused");
+  ok(pitchOfName(t75, "L4") !== null && pitchOfName(t75, "M4") === null, "a letter past the scale's is refused");
+
+  // A new scale renames the notes, keeping their pitches.
+  for (const [from, to] of [[edoTuning(31), t75], [t75, edoTuning(31)], [edoTuning(31), SCALES[4]]]) {
+    for (const name of ["D4", "F#3", "Bb5"]) {
+      const was = pitchOfName(from, name);
+      if (!was) continue;
+      const now = renameNote(from, to, name);
+      const back = pitchOfName(to, now);
+      ok(back && back.p === was.p && back.g === was.g, `${name} renamed ${now}, the same pitch`);
+    }
+  }
+  ok(renameNote(edoTuning(31), t75, "D4") === "J3" && renameNote(t75, edoTuning(31), "J3") === "D4",
+     "D4 in the diatonic is J3 in 7L 5s, and back", renameNote(edoTuning(31), t75, "D4"));
+
+  ok(anchorNoteError({ tuning: d, anchorNote: "H4" }) !== null && anchorNoteError({ tuning: d, anchorNote: "D4" }) === null &&
+     anchorNoteError({ tuning: t75, anchorNote: "L2" }) === null,
+     "an anchor note must be a note of the scale");
+  {
+    // An unknown anchor falls back to D4's pitch, whatever it is called.
+    const g = pitchMapFor({ tuning: t75, anchorNote: "Q9" }).generator;
+    ok(keyName(g, 3, 3) === "J3", "an anchor the scale does not have falls back to D4's pitch", keyName(g, 3, 3));
+  }
+
+  // Concert pitch, named in the scale, lands on its frequency.
+  for (const t of [t75, SCALES[4], SCALES[5]]) {
+    const ref = { note: pitchName(t, { p: 0, g: 3 }), hz: 300 };
+    ok(referenceError(ref, t) === null, `${ref.note} is a concert pitch of ${JSON.stringify(t.generator)}`);
+    const xt = xtTuning(t);
+    const u = pitchOfName(t, ref.note);
+    const hz = hzOfMidiCents(referenceCents(t, ref) + u.cents(xt));
+    ok(Math.abs(hz - 300) < 0.01, `${ref.note} = 300 Hz sounds at 300 Hz`, hz.toFixed(4));
+  }
+}
+
+// --- 20. colours in any scale -----------------------------------------------------
+
+section("20. colours: chain levels, runs, wrap and landmarks in any scale");
+{
+  const {
+    defaultGenerator, generateColorAt, partitionsFromAccidentals, chainShape, chainLevel, chainName,
+    edoWrap, pianoRuns, pianoMiddles, pianoPartitions, wrapSizeOf, colourFrame, normaliseLandmarks, defaultLandmarks,
+  } = await import("../src/lib/colorMaps.ts");
+  const { keyCents, pitchName } = await import("../src/lib/tuning.ts");
+
+  const t75 = { ...edoTuning(31), depth: 5 };
+  ok(chainShape(t75).sigma === -1 && chainShape(t75).notes === 12 && chainShape(edoTuning(31)).sigma === 1,
+     "7L 5s in 31-EDO runs its chain downward (σ = −1), the diatonic upward");
+  ok(chainName(t75, 0) === "A" && chainName(t75, -1) === "F♯" && chainName(t75, 12) === "A♭",
+     "chain positions are named in the scale's letters", `${chainName(t75, -1)} ${chainName(t75, 12)}`);
+
+  const TUNINGS = [
+    edoTuning(31), t75, { ...edoTuning(12), depth: 5 }, fifthTuning(680),
+    { period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 440 }, depth: 5 },
+    { period: OCTAVE, generator: { kind: "edo", steps: 11, edo: 41 }, depth: 5 },
+    { period: { kind: "division", parts: 2 }, generator: { kind: "edo", steps: 3, edo: 11 }, depth: 3 },
+  ];
+  const ROWS = ["#000001", "#000002", "#000003", "#000004", "#000005"];
+  for (const tuning of TUNINGS) {
+    const tag = JSON.stringify(tuning);
+    const shape = chainShape(tuning);
+    const g = pitchMapFor({ tuning, layout: "wicki-hayden" }).generator;
+    const geo = xtGeometry(g);
+    const posAt = (x, y) => geo.mos.chainPosition(geo.layout.pitch({ x, y }), geo.layout.den).position;
+
+    // Accidental rows are the chain's levels, counted in the scale's chromas.
+    const rows = { ...defaultGenerator(), palette: ROWS, startAccidental: -2, brightness: 100 };
+    let levels = true;
+    for (const [x, y] of gridCoords(3)) {
+      const want = ROWS[(((chainLevel(shape, posAt(x, y)) + 2) % 5) + 5) % 5];
+      if (generateColorAt(rows, g, x, y) !== want) levels = false;
+    }
+    ok(levels, `${tag}: each row is one chroma level of the chain`);
+
+    // Said as partitions, the rows colour every key the same, either way the chain runs.
+    const asParts = { ...rows, scheme: "partitions", ...partitionsFromAccidentals(rows, shape) };
+    let same = true;
+    for (const [x, y] of gridCoords(3)) if (generateColorAt(rows, g, x, y) !== generateColorAt(asParts, g, x, y)) same = false;
+    ok(same && colourFrame(asParts, g) !== null, `${tag}: accidental rows as partitions of ${shape.notes} colour alike`);
+
+    // Piano: the naturals, then what the next scale adds.
+    const runs = pianoRuns(tuning);
+    const next = scaleOf({ ...tuning, depth: tuning.depth + 1 });
+    ok(runs.naturals === shape.notes && runs.naturals + runs.accidentals === Math.max(next.notes, shape.notes),
+       `${tag}: piano runs ${runs.naturals} + ${runs.accidentals}`);
+    const piano = { ...rows, scheme: "piano", piano: { ...rows.piano, natural: "#0000a0", accidental: "#0000b0" } };
+    let pianoOk = true;
+    for (const [x, y] of gridCoords(3)) {
+      const pos = posAt(x, y);
+      const total = runs.naturals + runs.accidentals;
+      const want = (((pos % total) + total) % total) < runs.naturals ? "#0000a0" : "#0000b0";
+      if (generateColorAt(piano, g, x, y) !== want) pianoOk = false;
+    }
+    ok(pianoOk, `${tag}: piano colours the naturals one colour and the added notes the other`);
+
+    // Wrapped, every note of the EDO gets one colour however it is spelled.
+    const size = wrapSizeOf(tuning);
+    if (size !== null) {
+      const wrapped = { ...rows, wrapEdo: true, palette: ["#000011", "#000012", "#000013", "#000014", "#000015", "#000016", "#000017"], startAccidental: -3 };
+      const xt = geo.tuning;
+      const byStep = new Map();
+      let consistent = true;
+      for (const [x, y] of gridCoords(3)) {
+        const step = Math.round(xt.edoSteps(geo.layout.pitch({ x, y }).toPitch(1)));
+        const cls = ((step % xt.edo) + xt.edo) % xt.edo;
+        const c = generateColorAt(wrapped, g, x, y);
+        if (byStep.has(cls) && byStep.get(cls) !== c) consistent = false;
+        byStep.set(cls, c);
+      }
+      ok(consistent, `${tag}: wrapped to ${size}, a note has one colour however it is spelled`);
+    }
+
+    // Landmarks: any letters of the scale, counted from the reference's.
+    const letters = [0, shape.notes - 1];
+    const lit = { ...rows, landmarks: { ...defaultLandmarks(), "wicki-hayden": { on: true, letters, amount: 100 } } };
+    let marks = true;
+    for (const [x, y] of gridCoords(3)) {
+      const letter = geo.mos.letter(geo.layout.pitch({ x, y }), 1);
+      const white = generateColorAt(lit, g, x, y) === "#ffffff";
+      if (white !== letters.includes(letter)) marks = false;
+    }
+    ok(marks, `${tag}: landmarks lighten letters ${letters.map((i) => pitchName(tuning, geo.mos.natural(i), { register: false })).join(" ")}`);
+  }
+
+  // The wrap, in rows of the scale's size, either way the chain runs.
+  for (const shape of [{ notes: 7, sigma: 1 }, { notes: 12, sigma: -1 }, { notes: 5, sigma: 1 }, { notes: 8, sigma: -1 }, { notes: 2, sigma: 1 }]) {
+    let good = true, first = "";
+    for (let period = 1; period <= 90; period++) {
+      const w = edoWrap(period, shape);
+      const sum = w.widths.reduce((a, b) => a + b, 0);
+      let pos = w.origin, levelsOk = true;
+      w.widths.forEach((width, i) => {
+        for (let k = 0; k < width; k++, pos++) if (chainLevel(shape, pos) !== w.accidentals[i]) levelsOk = false;
+      });
+      // Whole rows the same number each side; the partial ones differ by at
+      // most one, the sharp side's the larger.
+      // As many whole rows each side as leave under two rows' worth over.
+      const k = Math.max(0, Math.floor((period / shape.notes - 1) / 2));
+      const wid = (a) => w.widths.filter((_, i) => w.accidentals[i] === a).reduce((x, y) => x + y, 0);
+      let wholeOk = true;
+      for (let a = -k; a <= k; a++) if (wid(a) !== shape.notes) wholeOk = false;
+      const sharp = wid(k + 1), flat = wid(-(k + 1));
+      const balanced = period <= shape.notes ||
+        (wholeOk && w.accidentals.length === 2 * k + 1 + (sharp > 0) + (flat > 0) && sharp - flat >= 0 && sharp - flat <= 1);
+      if (sum !== period || !levelsOk || !balanced) { if (good) first = `${period}: ${w.widths.join(" ")} / ${w.accidentals.join(" ")} from ${w.origin}`; good = false; }
+    }
+    ok(good, `wrap in rows of ${shape.notes}, σ = ${shape.sigma}: the runs fill the EDO, each one level, the sharp end no smaller`, first);
+  }
+  ok(edoWrap(31, { notes: 12, sigma: -1 }).widths.join(" ") === "10 12 9" &&
+     edoWrap(31, { notes: 12, sigma: -1 }).accidentals.join(" ") === "1 0 -1",
+     "31-EDO in 7L 5s wraps as 10 12 9 along the chain: the sharps below (taking the odd one), the flats above",
+     edoWrap(31, { notes: 12, sigma: -1 }).widths.join(" "));
+
+  // Piano middles, by name.
+  {
+    const m = pianoMiddles(edoTuning(31));
+    ok(m.natural === "D" && m.accidental === "G♯ / A♭", "the diatonic piano picks out D and G♯ / A♭");
+    const m75 = pianoMiddles(t75);
+    ok(m75.natural === null && m75.accidental !== null, "7L 5s: twelve naturals have no middle; seven added notes do",
+       JSON.stringify(m75));
+    const p = pianoPartitions({ natural: "#1", accidental: "#2", centres: true, centreNatural: "#3", centreAccidental: "#4" },
+                              pianoRuns(t75));
+    ok(p.map((x) => x.width).join(" ") === "12 3 1 3", "…so its piano with centres is 12, then 3 1 3");
+    ok(pianoRuns({ ...edoTuning(12), depth: 5 }).accidentals === 0, "a scale that has gone as deep as it goes has no added notes");
+  }
+
+  // Landmarks stored before they were per layout.
+  {
+    const old = normaliseLandmarks({ lightenCDE: true, lightenCDEAmount: 60, lightenLetter: true, lightenLetterIndex: 4, lightenLetterAmount: 20 });
+    ok(old["wicki-hayden"].on && old["wicki-hayden"].letters.join() === "4,5,6" && old["wicki-hayden"].amount === 60 &&
+       old.bosanquet.on && old.bosanquet.letters.join() === "1" && old.bosanquet.amount === 20 &&
+       !old["harmonic-table"].on,
+       "old landmarks: C D E stays C D E, and the letter G (4 from C) becomes letter 1 from F");
+    const kept = normaliseLandmarks({ landmarks: { custom: { on: true, letters: [3, 3, 40, -1, 2.5, 9], amount: 250 } } });
+    ok(kept.custom.letters.join() === "3,9" && kept.custom.amount === 100 && kept.bosanquet.letters.join() === "4",
+       "stored landmarks are cleaned: letters deduplicated and in range, the amount clamped");
   }
 }
 

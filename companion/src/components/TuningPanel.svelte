@@ -18,6 +18,7 @@
     effectiveEdo, edoOfTuning, effectiveDepth, deepestDepth, generatorCents, isOctave,
     periodCents, periodName, pitchMapError, referenceOf, referenceError, referenceOffsetCents,
     samePeriod, scaleOf, scaleSignature, tuningError, customLayoutError, customLayoutOf,
+    nameOf, C4_PITCH, A4_PITCH,
     type Period, type Tuning,
   } from "../lib/tuning";
   import {
@@ -114,7 +115,11 @@
   // --- concert pitch ---
 
   const reference = $derived(referenceOf(gen));
-  const refError = $derived(referenceError(reference));
+  const refError = $derived(referenceError(reference, tuning));
+  // Notes are named in the scale, so the two usual concert pitches are said in
+  // its names: C4 and A4 in the diatonic, whatever those pitches are called otherwise.
+  const c4 = $derived(nameOf(tuning, C4_PITCH, "C4"));
+  const a4 = $derived(nameOf(tuning, A4_PITCH, "A4"));
   const refOffset = $derived(tuningError(tuning) ? 0 : referenceOffsetCents(tuning, reference));
 
   let hzDraft = $state("");
@@ -266,9 +271,9 @@
           class="btn mono"
           style="width: 72px"
           value={reference.note}
-          onchange={(e) => updatePitchGenerator({ referenceNote: e.currentTarget.value.trim() || DEFAULT_REFERENCE.note })}
-          aria-label="Concert pitch note, in scientific pitch notation"
-          title="Scientific pitch notation, e.g. C4, A4, F#3"
+          onchange={(e) => updatePitchGenerator({ referenceNote: e.currentTarget.value.trim() || c4 })}
+          aria-label="Concert pitch note, named in the scale"
+          title="A note of the scale: C4, A4, F#3 in the diatonic; A4, C#3 … in any other"
         />
         <span style="color: var(--text-dim)">=</span>
         <input
@@ -289,10 +294,12 @@
     <div class="field">
       Set to
       <div class="flex items-center gap-1 text-xs normal-case tracking-normal">
-        <button class="btn" onclick={() => setReference(DEFAULT_REFERENCE.note, DEFAULT_REFERENCE.hz)}>
-          C4 = 261.63
+        <button class="btn" onclick={() => setReference(c4, DEFAULT_REFERENCE.hz)}
+          title="Every C on its 12-TET pitch">
+          {c4} = 261.63
         </button>
-        <button class="btn" onclick={() => setReference("A4", 440)}>A4 = 440</button>
+        <button class="btn" onclick={() => setReference(a4, 440)}
+          title={a4 === "A4" ? undefined : "The note a diatonic would call A4"}>{a4} = 440</button>
       </div>
     </div>
   </div>
@@ -305,7 +312,7 @@
 
   {#if refError}
     <p class="note" style="border-color: var(--crit); color: var(--crit)">
-      {refError} Until it is fixed, C4 = 261.63 Hz is used.
+      {refError} Until it is fixed, {c4} = 261.63 Hz is used.
     </p>
   {/if}
 </section>

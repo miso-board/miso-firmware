@@ -12,7 +12,7 @@
 
   import BoardView, { type ViewCell } from "./BoardView.svelte";
   import {
-    noteName, pitchOn, keyMidi, keyCents, hzOfMidiCents,
+    keyName, keyMidi, keyCents, hzOfMidiCents,
   } from "../lib/tuning";
   import { colorAt } from "../lib/colorMaps";
   import { swatchStyle, ledColor } from "../lib/ledColor";
@@ -66,7 +66,7 @@
       const cents = invalid ? null : keyCents(gen, c.x, c.y);
       if (m && cents !== null) {
         sound = {
-          name: noteName(pitchOn(pitch, c.x, c.y)), note: m.note, bend: m.bend, cents: m.cents,
+          name: keyName(gen, c.x, c.y), note: m.note, bend: m.bend, cents: m.cents,
           hz: hzOfMidiCents(cents),
         };
       }

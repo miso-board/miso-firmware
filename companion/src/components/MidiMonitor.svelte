@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { mesh, gridCells } from "../lib/mesh.svelte";
   import {
-    LAYOUTS, pitchOn, noteName, keyMidi, centsFromBend, tuningLabel, referenceOf,
+    LAYOUTS, keyName, keyMidi, centsFromBend, tuningLabel, referenceOf,
     tuningError, matchToleranceCents,
   } from "../lib/tuning";
   import { activePreset, canPushPitch, pitchIsStale, activeScalaMap } from "../lib/presets.svelte";
@@ -31,7 +31,7 @@
   const tolerance = $derived(matchToleranceCents(bendSemitones));
 
   // What each key in the grid should produce under the active preset, asked of
-  // meantonal rather than derived from a copy of the firmware's arithmetic — so a
+  // the app's own Xentonal geometry rather than a copy of the firmware's — so a
   // note from a neighbouring board is checked against the pitch at its ABSOLUTE
   // coordinate, which is the whole point of the mesh.
   //
@@ -45,7 +45,7 @@
       if (!m) return [];
       return [{
         label: mesh.boards.length > 1 ? `${c.x},${c.y}` : `S${String(c.sensor).padStart(2, "0")}`,
-        name: noteName(pitchOn(preset.pitch, c.x, c.y)),
+        name: keyName(gen, c.x, c.y),
         ...m,
       }];
     });
@@ -60,7 +60,7 @@
       if (!n) return [];
       return [{
         label: mesh.boards.length > 1 ? `${c.x},${c.y}` : `S${String(c.sensor).padStart(2, "0")}`,
-        name: noteName(pitchOn(preset.pitch, c.x, c.y)),
+        name: keyName(gen, c.x, c.y),
         ...n,
       }];
     });
@@ -185,7 +185,7 @@
       Listens to the board's Scala output and checks each note's channel and number against the key
       that should send it under the active preset.
     {:else}
-      Listens to the board's MPE output and checks each note against what meantonal says that key
+      Listens to the board's MPE output and checks each note against what the app says that key
       should sound under the active preset. Bend is read at ±{bendSemitones} semitones, matching the
       firmware, and a note counts as matching within {tolerance.toFixed(2)}¢ — one bend step plus a
       little, so a wrong key or a stale tuning push can't hide as a rounding difference.

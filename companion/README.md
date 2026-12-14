@@ -4,14 +4,14 @@ The authoring and diagnostic front end for [Miso](../README.md), talking to a
 board over its USB CDC port with [Web Serial](https://developer.mozilla.org/docs/Web/API/Web_Serial_API)
 and listening to its MIDI output over [Web MIDI](https://developer.mozilla.org/docs/Web/API/Web_MIDI_API).
 
-Svelte 5 + TypeScript + Tailwind, built with Vite into a single HTML file. Two
-libraries own the music. [meantonal](https://meantonal.org/) owns the words: note
-names, the chain of fifths, intervals.
-**Xentonal** owns the numbers: every key's pitch and colour is worked out by its
+Svelte 5 + TypeScript + Tailwind, built with Vite into a single HTML file.
+**Xentonal** owns the music: every key's pitch, colour and name is worked out by its
 TypeScript port, in `src/lib/xentonal/`, which is the same library the board
 runs in C (`../Core/Inc/xentonal.h`), in the same float32 steps. The app never
 reimplements the firmware's arithmetic; it runs the same arithmetic, which is
-what makes the cross-checks exact.
+what makes the cross-checks exact. [meantonal](https://meantonal.org/) is kept
+for the diatonic's interval names ("perfect fifth") and as the independent
+speller the checks compare against.
 
 It lives in the firmware repository on purpose; see
 [Why this is not its own repository](#why-this-is-not-its-own-repository).
@@ -175,35 +175,43 @@ never had an editor, and never reached the board; they are gone, and an older
 preset carrying them loads without them.)
 
 The colour generator holds only what the rows *look like* — palette, first
-accidental, brightness, the landmark tint. The landmark lightens some keys toward
-white by a chosen amount and is the layout's: C, D and E under Wicki-Hayden, every
-key of one chosen letter under Bosanquet, none under the Harmonic Table
-(`landmarkFor`, `lightenMask`). Each keeps its own switch and its own amount, so
-changing layout loses neither. *Where* they fall is the pitch
-generator's layout and anchor, so a key is always coloured by the accidental of
-the note it plays; there is no way to colour by one layout while sounding
-another.
+accidental, brightness, the landmarks. A landmark lightens every key spelled
+with chosen letters toward white by a chosen amount, whatever the accidental,
+and each layout has its own (`landmarks`, `lightenMask`): C, D and E under
+Wicki-Hayden and C under the others to start with, off. Letters are counted from
+the reference's, so a landmark can name any of the scale's letters, up to the
+32 the `Y` frame's mask holds. *Where* the rows fall is the pitch generator's
+tuning, layout and anchor, so a key is always coloured by the note it plays;
+there is no way to colour by one layout while sounding another.
 
-How the rows are cut is a **partition of the chain of fifths** (… B♭ F C G D A E
-B F♯ …): consecutive runs, each with a colour, repeating end to end. There are
-three ways to say it. *Accidental* is equal runs of seven starting on F — naturals,
-sharps, flats — one palette row each. *Piano* is seven then five, repeating every
-twelve fifths: one colour for the naturals and one for the sharps and flats, with
-an option to pick out the middle key of each group of three (D, and G♯/A♭) in two
-more. *Partitions* is a list of runs of any widths, pinned by naming the natural
-that starts one of them. The first two are special cases of the third
+How the rows are cut is a **partition of the scale's chain of generators** — the
+chain of fifths, … B♭ F C G D A E B F♯ …, in the diatonic — consecutive runs,
+each with a colour, repeating end to end. A scale of N notes has its naturals at
+chain positions 0 … N−1 (Xentonal's named origin), and each N further is one
+chroma more or less (`chainShape`, `chainLevel`); which way is sharp is the
+scale's σ, so in 7L 5s in 31-EDO the sharps lie *down* the chain. There are three
+ways to say it. *Accidental* is equal runs of N starting on the reference's
+letter — naturals, sharps, flats — one palette row each. *Piano* is the naturals,
+then the notes the next scale up adds, repeating: seven then five in the
+diatonic, twelve then seven in 7L 5s, the naturals alone where the scale has gone
+as deep as it goes (`pianoRuns`). It can pick out the middle note of each run in
+two more colours, where a run has one (D and G♯/A♭ in the diatonic;
+`pianoMiddles`). *Partitions* is a list of runs of any widths, pinned by naming
+the natural that starts one of them. The first two are special cases of the third
 (`partitionsFromAccidentals`, `pianoPartitions`), kept as modes of their own
-because they are what people mean; Piano with its centre keys is six partitions,
-exactly what the firmware's frame carries.
+because they are what people mean; Piano with its centres is at most six
+partitions, which the firmware's frame carries.
 
-In an EDO, accidental rows can be **wrapped** to it (`wrapEdo`, `edoWrap`): the
-chain of fifths is cut into runs that add up to the EDO, the naturals in the
-middle with as many whole rows of seven either side as fit, and the remainder
-split between a partial row at each end, the sharp end taking the odd one —
-2 7 3 in 12-EDO, 5 7 7 7 5 in 31. The pattern then repeats every EDO-many
-fifths, so a note spelled further out takes the colour of the note it is the
-same as. The boards do the wrapping themselves: the app sends the EDO and where
-its window starts in the `Y` frame, so any EDO is generated on the board.
+In an EDO, accidental rows can be **wrapped** to it (`wrapEdo`, `edoWrap`,
+`wrapSizeOf`): the chain is cut into runs that add up to the EDO (per period),
+the naturals in the middle with as many whole rows of N either side as fit, and
+the remainder split between a partial row at each end, the sharp end taking the
+odd one — 2 7 3 in 12-EDO, 5 7 7 7 5 in 31, and 10 12 9 for 7L 5s in 31 (the
+sharps first, as they lie down its chain). The pattern then repeats every
+EDO-many generators, so a note spelled further out takes the colour of the note
+it is the same as. The boards do the wrapping themselves: the app sends the EDO
+and where its window starts in the `Y` frame, so any EDO is generated on the
+board.
 
 Accidental rows and partitions can each be **symmetrical** (`symmetricRows`,
 `symmetricPartitions`): only the centre — the naturals, or the first partition —
@@ -222,10 +230,9 @@ sequence instead of grey, and wrapping to an EDO that uses more accidentals than
 the palette has adds the missing rows (`rowsForWrap`) — never changing or
 removing one, and stopping at the eight the boards' frame carries, so in 53-EDO
 the outermost flat shares the outermost sharp's colour.
-`colorgenFrame` sends a scheme that *is* accidental rows in that form however it
-was authored (`asAccidentalScheme` decides), and otherwise as a partition frame,
-which needs firmware 0.9.0 and at most six partitions. Anything else is rendered
-here and sent as `L` frames, so it needs the app connected.
+`colourFrame` sends any scheme of up to eight rows or partitions as one `Y`
+frame, which every board generates from. Anything bigger is rendered here and
+sent as `L` frames, so it needs the app connected.
 
 The colours themselves can **follow the tuning** (`autoColors`, off by default so
 a new preset matches a board's boot colours). `src/lib/autoColors.ts` maps the
@@ -308,17 +315,35 @@ Bosanquet and Wicki-Hayden therefore follow the depth: in 31-EDO at depth 5
 meantone at depth 4 all three named layouts are exactly the fixed (w, h)
 matrices they used to be, and `check:tuning` keeps those as its reference.
 
-Names still come from meantonal. A (p, g) interval is (5p + 3g, 2p + g) in
-(w, h), exactly both ways, so `layoutMatrix` derives meantonal's matrix from
-the Xentonal geometry and every key has one spelling (every layout's keys have
-determinant ±1). Outside a seven-note scale of the octave, the interval each
-direction makes is named in the scale's own steps ("1L", "1L − 1s", "period")
-with its width in cents (`stepName`).
+In the diatonic the interval each direction makes has its usual name, from
+meantonal: a (p, g) interval is (5p + 3g, 2p + g) in (w, h), exactly both ways,
+so `layoutMatrix` derives meantonal's matrix from the Xentonal geometry. In any
+other scale it is named in the scale's own steps ("1L", "1L − 1s", "period")
+with its width in cents (`stepName`). Scala files need an EDO of the octave.
 
-Until the colour and naming phases land, some parts stay diatonic: note names
-are meantonal's; and letter landmarks and wrapping colour rows to an EDO apply only
-to a seven-note scale of the octave (`hasDiatonicLetters`, `wrapEdoOf`). Scala
-files need an EDO of the octave.
+### Note names
+
+Every note is named by its scale, through Xentonal (`pitchName`, `pitchOfName`):
+a letter, sharps or flats counted in the scale's chroma, and a register.
+
+- **The diatonic** — 5L 2s on the octave, and 7-EDO where its two steps meet
+  (`hasDiatonicLetters`) — is named as everyone names it: F G A B C D E, octave
+  numbers that change at C. Xentonal's reference is F4, so this is exactly
+  scientific pitch notation, and `check:tuning` holds every key to meantonal's
+  own spelling.
+- **Any other scale** is lettered A, B, C … up from the reference, which is A4,
+  the number counting periods: in 7L 5s the letters run A to L, and D4 of the
+  diatonic is J3. Past Z they go on AA, AB …
+
+Four or more sharps are written with a superscript count (F♯⁴4), so a name reads
+back unambiguously; names are typed with # b x as well as ♯ ♭ 𝄪.
+
+The anchor note and the concert pitch are names in the scale, and a new scale
+**renames** them (`renameNote`, in `updatePitchGenerator`): going from 5L 2s to
+7L 5s turns D4 into J3 and C4 into H3, and every key keeps its pitch. A name the
+scale does not have is reported, and the anchor falls back to D4's pitch and the
+concert pitch to C4 = 261.63 Hz until it is fixed. The "C4" and "A4" buttons
+are said in the scale's names.
 
 A geometry past what a frame carries (`geometryBoardError`: key vectors past
 ±64, steps per key past ±4096, and so on, as `xtmap.h` bounds them) is refused
@@ -364,8 +389,8 @@ languages and a wire format:
 | Command | What it proves |
 |---------|----------------|
 | `npm run check` | `svelte-check`: types across the app |
-| `npm run check:tuning` | that Xentonal, which computes, says what meantonal, which names, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation (every period at every depth to 8 laid out and sent, the scale each depth names, old presets' tunings read in), the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping, Scala files, and layouts across tunings and depths (which step each key plays, Wicki-Hayden's tie, names agreeing with sounds, custom layouts). 23,847 assertions |
-| `npm run check:firmware` | compiles `../Core/Src/xtmap.c` and `xentonal.h` **untouched** into a host program, feeds it the app's own `X` and `Y` frames — every offered EDO and historical meantones, meantone at other depths, and tunings on 3/1, 5/1, 8/1, 1\2 and 1\7 of the octave; three layouts and three custom ones, six rotations, three anchors and concert pitches, two bend ranges, nine colour schemes — and requires every key to agree **bit for bit**: the float32 cents, the note, the bend and the colour. 4,995,000 keys of pitch and 8,083,908 of colour, plus the board's built-in defaults byte for byte against the app's default preset |
+| `npm run check:tuning` | that Xentonal says what meantonal, an independent speller, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation (every period at every depth to 8 laid out and sent, the scale each depth names, old presets' tunings read in), the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping, Scala files, layouts across tunings and depths (which step each key plays, Wicki-Hayden's tie, names agreeing with sounds, custom layouts), note names (every key in the diatonic as meantonal spells it, every name in eight scales reading back to its pitch, renaming, concert pitch named in any scale) and colours in any scale (rows as chroma levels either way the chain runs, piano runs, wrapping in rows of any size, landmarks on any letter). 23,974 assertions |
+| `npm run check:firmware` | compiles `../Core/Src/xtmap.c` and `xentonal.h` **untouched** into a host program, feeds it the app's own `X` and `Y` frames — every offered EDO and historical meantones, meantone at other depths, and tunings on 3/1, 5/1, 8/1, 1\2 and 1\7 of the octave; three layouts and three custom ones, six rotations, three anchors and concert pitches, two bend ranges, ten colour schemes with landmarks on letters up to the mask's 32nd — and requires every key to agree **bit for bit**: the float32 cents, the note, the bend and the colour. 4,995,000 keys of pitch and 8,982,120 of colour, plus the board's built-in defaults byte for byte against the app's default preset |
 | `npm run check:scala` | extracts `mapped_for_xy` and its helpers **verbatim** from `../Core/Src/main.c`, compiles them with clang, and checks every key of a four-board grid gets the channel and note the app expects over EDOs 7 to 72, three layouts, six rotations and two anchors — 40,176 keys — plus four validation cases |
 
 The 12-TET case is the one to keep: at a 700¢ fifth a wrong coefficient would not
@@ -393,8 +418,8 @@ keys in the wrong places rather than an error.
 |---|---|
 | `src/lib/serial.ts` | Web Serial transport, frame parsing, resync |
 | `src/lib/engine.ts` | frame ingestion, per-key stats, press capture |
-| `src/lib/tuning.ts` | tunings (period, generator, depth) and their validation, the layouts (`layoutKeys`, `layoutMatrix`, `stepName`), note names, the Xentonal geometry (`xtGeometry`), each key's pitch (`keyCents`, `keyMidi`), `pitchFrame` (`X`) |
-| `src/lib/colorMaps.ts` | colour semantics, `generateColorAt`, `colourFrame` (`Y`) |
+| `src/lib/tuning.ts` | tunings (period, generator, depth) and their validation, the layouts (`layoutKeys`, `layoutMatrix`, `stepName`), note names in any scale (`pitchName`, `pitchOfName`, `keyName`), the Xentonal geometry (`xtGeometry`), each key's pitch (`keyCents`, `keyMidi`), `pitchFrame` (`X`) |
+| `src/lib/colorMaps.ts` | colour semantics along the scale's chain (rows, piano, partitions, wrap, landmarks), `generateColorAt`, `colourFrame` (`Y`) |
 | `src/lib/xentonal/` | Xentonal's TypeScript port, copied in by `../tools/sync-xentonal.sh`; not edited here |
 | `src/lib/autoColors.ts` | colours worked out from the width of the fifth |
 | `src/lib/presets.svelte.ts` | the preset document, persistence, push orchestration, version gates |

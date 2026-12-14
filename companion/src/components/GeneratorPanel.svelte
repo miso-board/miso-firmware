@@ -1,20 +1,23 @@
 <script lang="ts">
   // What the colour rows look like. Where they fall is not set here: a key is
-  // coloured by where the note the pitch mapping puts on it sits on the chain
-  // of fifths, so the rows always line up with what the instrument plays.
+  // coloured by where the note the pitch mapping puts on it sits on the
+  // scale's chain of generators (of fifths, in the diatonic), so the rows
+  // always line up with what the instrument plays.
   //
-  // Two ways to cut the chain up: by accidental (equal slices of seven), or as
-  // a hand-built list of partitions of any widths.
+  // Three ways to cut the chain up: by accidental (equal slices, one per
+  // scale's worth of notes), like a piano, or as a hand-built list of
+  // partitions of any widths. Every name comes from the scale (see pitchName).
 
-  import { accidentalLabel } from "../lib/tuning";
+  import { accidentalLabel, hasDiatonicLetters, isOctave, letterName } from "../lib/tuning";
   import { swatchStyle } from "../lib/ledColor";
   import { defaultRowColor } from "../lib/autoColors";
   import {
-    FIFTHS_LETTERS, PARTITIONS_MAX, PARTITION_WIDTH_MAX,
-    COLORGEN_PART_MAX, COLORGEN_PAL_MAX, LANDMARK_LETTERS, landmarkFor, edoWrap, wrapPeriod, wrapEdoOf,
-    defaultGenerator, fifthsName, partitionStarts, partitionsFromAccidentals,
+    PARTITIONS_MAX, PARTITION_WIDTH_MAX, LANDMARK_LETTERS_MAX,
+    COLORGEN_PART_MAX, COLORGEN_PAL_MAX, landmarkOf, defaultLandmarks, edoWrap, wrapPeriod, wrapSizeOf,
+    chainShape, chainName, pianoRuns, pianoMiddles,
+    defaultGenerator, partitionStarts, partitionsFromAccidentals,
     expandSymmetric, symmetricFromRows, symmetricFromPartitions,
-    type GeneratorParams, type Partition, type PianoColors,
+    type GeneratorParams, type Partition, type PianoColors, type Landmark,
   } from "../lib/colorMaps";
   import {
     activeColors, activePitch, updateColorGenerator, paintedCount, colorGenerationLimit, XT_FW,
@@ -24,13 +27,34 @@
   const updateGenerator = (patch: Partial<GeneratorParams>) => updateColorGenerator(patch);
 
   const gen = $derived(activeColors().generator);
-  // The landmark is the layout's: C D E under Wicki-Hayden, one letter otherwise.
-  const landmark = $derived(landmarkFor(activePitch().generator.layout));
-  const landmarkOn = $derived(landmark === "cde" ? gen.lightenCDE : gen.lightenLetter);
-  // Each landmark has its own amount, so setting one layout's leaves the other's.
-  const lightenAmount = $derived(landmark === "cde" ? gen.lightenCDEAmount : gen.lightenLetterAmount);
-  function setLightenAmount(v: number) {
-    updateGenerator(landmark === "cde" ? { lightenCDEAmount: v } : { lightenLetterAmount: v });
+  const pitchGen = $derived(activePitch().generator);
+  const tuning = $derived(pitchGen.tuning);
+  const shape = $derived(chainShape(tuning));
+  const diatonic = $derived(hasDiatonicLetters(tuning));
+  // What one step along the chain is called.
+  const step = $derived(diatonic ? "fifth" : "generator");
+
+  // --- landmarks ---
+
+  // Each layout has its own landmark (C D E under Wicki-Hayden, C under
+  // Bosanquet, to start with), so setting one leaves the others.
+  const layout = $derived(pitchGen.layout);
+  const landmark = $derived(landmarkOf(gen, layout));
+  function setLandmark(patch: Partial<Landmark>) {
+    updateGenerator({
+      landmarks: { ...defaultLandmarks(), ...gen.landmarks, [layout]: { ...landmark, ...patch } },
+    });
+  }
+  // The scale's letters, in scale order. The diatonic reads from C, as a piano does.
+  const landmarkLetters = $derived.by(() => {
+    const n = Math.min(shape.notes, LANDMARK_LETTERS_MAX);
+    const from = diatonic ? 4 : 0;
+    return Array.from({ length: n }, (_, k) => (k + from) % n);
+  });
+  function toggleLetter(i: number) {
+    const has = landmark.letters.includes(i);
+    const letters = has ? landmark.letters.filter((j) => j !== i) : [...landmark.letters, i].sort((a, b) => a - b);
+    setLandmark({ letters, on: has ? landmark.on : true });
   }
   const scheme = $derived<"accidental" | "piano" | "partitions">(
     gen.scheme === "partitions" && gen.partitions.length > 0
@@ -95,27 +119,42 @@
   // they cover is read from the full list: partition i is its upper copy there.
   const fullPartitions = $derived(expandSymmetric({ ...gen, symmetricRows: false }));
   const mirrorShift = $derived(gen.symmetricPartitions ? gen.partitions.length - 1 : 0);
-  const starts = $derived(byPartition ? partitionStarts(fullPartitions) : []);
+  const starts = $derived(byPartition ? partitionStarts(fullPartitions, shape.notes) : []);
   const totalWidth = $derived(fullPartitions.partitions.reduce((sum, p) => sum + p.width, 0));
   // Whether the boards can generate this themselves, or need it sent key by key.
   const limit = $derived(colorGenerationLimit());
 
   // Wrapping accidental rows to the EDO: offered only when the tuning is one.
-  const edo = $derived(wrapEdoOf(activePitch().generator.tuning));
-  const wrapped = $derived(wrapPeriod(gen, activePitch().generator));
-  const wrapWidths = $derived(wrapped !== null ? edoWrap(wrapped).widths : []);
+  const edo = $derived(wrapSizeOf(tuning));
+  const edoLabel = $derived(edo === null ? "" : isOctave(tuning.period) ? `${edo}-EDO` : `${edo} per period`);
+  const wrapped = $derived(wrapPeriod(gen, pitchGen));
+  const wrapWidths = $derived(wrapped !== null ? edoWrap(wrapped, shape).widths : []);
 
   /** The notes a partition covers, e.g. "F – B" or "F♯ – A♯". */
   function span(i: number): string {
     const from = starts[mirrorShift + i];
     const to = from + gen.partitions[i].width - 1;
-    return from === to ? fifthsName(from) : `${fifthsName(from)} – ${fifthsName(to)}`;
+    return from === to ? chainName(tuning, from) : `${chainName(tuning, from)} – ${chainName(tuning, to)}`;
   }
+
+  /** A stretch of the chain, as words: "… B♭ F C G D A E B F♯ …". */
+  const chainSample = $derived.by(() => {
+    const n = Math.min(shape.notes, 12);
+    return ["…", ...Array.from({ length: n + 2 }, (_, i) => chainName(tuning, i - 1)), "…"].join(" ");
+  });
+
+  // The naturals in chain order, for the partition anchor.
+  const naturals = $derived(Array.from({ length: shape.notes }, (_, i) => chainName(tuning, i)));
+  const anchorNatural = $derived(((gen.anchorLetter % shape.notes) + shape.notes) % shape.notes);
+
+  // --- piano ---
+  const runs = $derived(pianoRuns(tuning));
+  const middles = $derived(pianoMiddles(tuning));
 
   function usePartitions() {
     // First time in: start from the accidental rows, said as partitions, so
     // switching scheme changes nothing on the keys until something is edited.
-    const seed = gen.partitions.length > 0 ? {} : partitionsFromAccidentals(expandSymmetric(gen));
+    const seed = gen.partitions.length > 0 ? {} : partitionsFromAccidentals(expandSymmetric(gen), shape);
     updateGenerator({ scheme: "partitions", ...seed });
   }
 
@@ -150,7 +189,7 @@
     // The next colour in the default sequence, counting outward from the centre.
     const i = gen.partitions.length;
     const color = defaultRowColor(gen.symmetricPartitions ? i : i - gen.anchorPartition);
-    setPartitions([...gen.partitions, { width: 7, color }]);
+    setPartitions([...gen.partitions, { width: Math.min(shape.notes, PARTITION_WIDTH_MAX), color }]);
   }
 
   function removePartition(i: number) {
@@ -210,7 +249,7 @@
           class="btn text-sm normal-case tracking-normal"
           style={byPartition ? "border-color: var(--accent); color: var(--accent)" : ""}
           aria-pressed={byPartition}
-          title="Slices of the chain of fifths of any widths"
+          title="Slices of the chain of {step}s of any widths"
           onclick={usePartitions}
         >Partitions</button>
       </div>
@@ -259,9 +298,9 @@
             class="btn text-sm normal-case tracking-normal"
             style={gen.wrapEdo ? "border-color: var(--accent); color: var(--accent)" : ""}
             aria-pressed={gen.wrapEdo}
-            title="Colour each of the {edo} notes once. The outermost flats and sharps are trimmed so the pattern repeats every {edo} fifths, and a note spelled further out takes the colour of the note it is the same as."
+            title="Colour each of the {edo} notes once. The outermost flats and sharps are trimmed so the pattern repeats every {edo} {step}s, and a note spelled further out takes the colour of the note it is the same as."
             onclick={() => updateGenerator({ wrapEdo: !gen.wrapEdo })}
-          >Wrap to {edo}-EDO</button>
+          >Wrap to {edoLabel}</button>
         </div>
       {/if}
     {:else if scheme === "partitions"}
@@ -280,11 +319,11 @@
         <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
           <select
             class="btn"
-            value={gen.anchorLetter}
+            value={anchorNatural}
             aria-label="The natural that starts a partition"
             onchange={(e) => updateGenerator({ anchorLetter: +e.currentTarget.value })}
           >
-            {#each FIFTHS_LETTERS as letter, i}<option value={i}>{letter}</option>{/each}
+            {#each naturals as letter, i}<option value={i}>{letter}</option>{/each}
           </select>
           <span class="text-xs">starts partition</span>
           <select
@@ -301,47 +340,38 @@
       </div>
     {/if}
 
-    {#if landmark !== "none"}
     <div class="flex flex-col gap-1 text-[10px] uppercase tracking-widest" style="color: var(--text-dim)">
-      Landmark
-      <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
-        {#if landmark === "cde"}
+      Landmarks
+      <div class="flex flex-wrap items-center gap-1 text-sm normal-case tracking-normal">
+        <button
+          class="btn"
+          style={landmark.on ? "border-color: var(--accent); color: var(--accent)" : ""}
+          aria-pressed={landmark.on}
+          title="Lighten every key spelled with the letters picked here, whatever its accidental. Each layout keeps its own."
+          onclick={() => setLandmark({ on: !landmark.on })}
+        >Lighten</button>
+        {#each landmarkLetters as i}
           <button
-            class="btn"
-            style={gen.lightenCDE ? "border-color: var(--accent); color: var(--accent)" : ""}
-            aria-pressed={gen.lightenCDE}
-            onclick={() => updateGenerator({ lightenCDE: !gen.lightenCDE })}
-          >Lighten C D E</button>
-        {:else}
-          <button
-            class="btn"
-            style={gen.lightenLetter ? "border-color: var(--accent); color: var(--accent)" : ""}
-            aria-pressed={gen.lightenLetter}
-            onclick={() => updateGenerator({ lightenLetter: !gen.lightenLetter })}
-          >Lighten every</button>
-          <select
-            class="btn"
-            value={gen.lightenLetterIndex}
-            aria-label="Letter to lighten"
-            onchange={(e) => updateGenerator({ lightenLetterIndex: +e.currentTarget.value, lightenLetter: true })}
-          >
-            {#each LANDMARK_LETTERS as letter, i}<option value={i}>{letter}</option>{/each}
-          </select>
-        {/if}
+            class="btn letter"
+            style={landmark.letters.includes(i) ? "border-color: var(--accent); color: var(--accent)" : ""}
+            aria-pressed={landmark.letters.includes(i)}
+            aria-label="Lighten {letterName(tuning, i)}"
+            onclick={() => toggleLetter(i)}
+          >{letterName(tuning, i)}</button>
+        {/each}
       </div>
     </div>
 
     <label class="flex flex-col gap-1 text-[10px] uppercase tracking-widest" style="color: var(--text-dim)">
-      Lighten by <span class="mono normal-case" style="color: var(--text)">{lightenAmount}%</span>
+      Lighten by <span class="mono normal-case" style="color: var(--text)">{landmark.amount}%</span>
       <input
-        type="range" min="0" max="100" value={lightenAmount}
-        disabled={!landmarkOn}
-        oninput={(e) => setLightenAmount(+e.currentTarget.value)}
+        type="range" min="0" max="100" value={landmark.amount}
+        disabled={!landmark.on}
+        oninput={(e) => setLandmark({ amount: +e.currentTarget.value })}
         class="w-32"
         aria-label="How far landmark keys move toward white"
       />
     </label>
-    {/if}
 
     <label class="flex flex-col gap-1 text-[10px] uppercase tracking-widest" style="color: var(--text-dim)">
       LED brightness <span class="mono normal-case" style="color: var(--text)">{gen.brightness}%</span>
@@ -369,22 +399,37 @@
       </div>
     {/snippet}
     <p class="m-0 mt-4 text-xs" style="color: var(--text-dim)">
-      One colour for the naturals and one for the sharps and flats, like a piano's white and black
-      keys.
+      {#if runs.accidentals > 0}
+        One colour for the {runs.naturals} naturals and one for the {runs.accidentals} sharps and flats
+        the next scale up adds{diatonic ? ", like a piano's white and black keys" : ""}.
+      {:else}
+        This scale has gone as deep as it goes, so every note is a natural and takes one colour.
+      {/if}
     </p>
     <div class="mt-2 flex flex-wrap items-end gap-x-3 gap-y-3">
       {@render swatch("Naturals", gen.piano.natural, (hex) => setPiano({ natural: hex }))}
-      {@render swatch("Sharps / flats", gen.piano.accidental, (hex) => setPiano({ accidental: hex }))}
-      <button
-        class="btn ml-3 text-sm"
-        style={gen.piano.centres ? "border-color: var(--accent); color: var(--accent)" : ""}
-        aria-pressed={gen.piano.centres}
-        title="Gives the middle key of each group of three its own colour: D among the naturals, G♯ / A♭ among the sharps and flats"
-        onclick={() => setPiano({ centres: !gen.piano.centres })}
-      >Pick out the middle of each group of three</button>
+      {#if runs.accidentals > 0}
+        {@render swatch("Sharps / flats", gen.piano.accidental, (hex) => setPiano({ accidental: hex }))}
+      {/if}
+      {#if middles.natural !== null || middles.accidental !== null}
+        <button
+          class="btn ml-3 text-sm"
+          style={gen.piano.centres ? "border-color: var(--accent); color: var(--accent)" : ""}
+          aria-pressed={gen.piano.centres}
+          title="Gives the middle note of each run its own colour: {[
+            middles.natural && `${middles.natural} among the naturals`,
+            middles.accidental && `${middles.accidental} among the sharps and flats`,
+          ].filter(Boolean).join(', ')}"
+          onclick={() => setPiano({ centres: !gen.piano.centres })}
+        >Pick out the middle of each run</button>
+      {/if}
       {#if gen.piano.centres}
-        {@render swatch("D", gen.piano.centreNatural, (hex) => setPiano({ centreNatural: hex }))}
-        {@render swatch("G♯ / A♭", gen.piano.centreAccidental, (hex) => setPiano({ centreAccidental: hex }))}
+        {#if middles.natural !== null}
+          {@render swatch(middles.natural, gen.piano.centreNatural, (hex) => setPiano({ centreNatural: hex }))}
+        {/if}
+        {#if middles.accidental !== null}
+          {@render swatch(middles.accidental, gen.piano.centreAccidental, (hex) => setPiano({ centreAccidental: hex }))}
+        {/if}
       {/if}
     </div>
   {:else if scheme === "accidental"}
@@ -428,9 +473,9 @@
     </div>
   {:else}
     <p class="m-0 mt-4 text-xs" style="color: var(--text-dim)">
-      Each partition is a run of adjacent fifths (… B♭ F C G D A E B F♯ …) and colours every note in
+      Each partition is a run of adjacent {step}s ({chainSample}) and colours every note in
       it. Together they span <b class="mono" style="color: var(--text)">{totalWidth}</b>
-      fifth{totalWidth === 1 ? "" : "s"}, then repeat.
+      {step}{totalWidth === 1 ? "" : "s"}, then repeat.
       {#if gen.symmetricPartitions}
         The first is the centre; the others are laid out above it as listed and below it in reverse.
       {/if}
@@ -455,9 +500,9 @@
                 type="number" min="1" max={PARTITION_WIDTH_MAX} step="1"
                 value={part.width}
                 onchange={(e) => setWidth(i, e.currentTarget.value)}
-                aria-label="Partition {i + 1} width in fifths"
+                aria-label="Partition {i + 1} width in {step}s"
               />
-              fifths
+              {step}s
             </label>
             <button
               class="text-xs" style="color: var(--text-dim); background: none; border: none; cursor: pointer"
@@ -522,4 +567,5 @@
     background: var(--panel-2);
   }
   .partition.anchor { border-color: var(--accent-dim); }
+  .btn.letter { padding: 6px 8px; min-width: 2.2em; }
 </style>

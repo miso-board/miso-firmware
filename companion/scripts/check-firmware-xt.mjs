@@ -30,7 +30,7 @@ import {
   SELECTABLE_EDOS, FIFTH_MIN, DEFAULT_PITCH_GENERATOR, defaultPitchMap,
   pitchFrame, keyCents, keyMidi, edoTuning, fifthTuning, OCTAVE, MAX_DEPTH,
 } from "../src/lib/tuning.ts";
-import { colourFrame, defaultGenerator, generateColorAt, wrapEdoOf } from "../src/lib/colorMaps.ts";
+import { colourFrame, defaultGenerator, generateColorAt, wrapSizeOf } from "../src/lib/colorMaps.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -192,14 +192,19 @@ const PLACEMENTS = [
 ];
 
 const base = defaultGenerator();
+// Landmarks on every layout: a letter or two in any scale, and in bigger ones
+// letters past the seventh, up to the mask's last bit.
+const marks = (letters, amount) => Object.fromEntries(
+  Object.keys(base.landmarks).map((id) => [id, { on: true, letters, amount }]));
 const SCHEMES = [
   base,
-  { ...base, lightenLetter: true, lightenLetterIndex: 3, lightenLetterAmount: 50, lightenCDE: true, brightness: 100 },
+  { ...base, landmarks: marks([0, 3], 50), brightness: 100 },
+  { ...base, landmarks: marks([1, 7, 11, 18, 31], 80) },
   { ...base, symmetricRows: true, palette: ["#102030", "#405060", "#708090", "#a0b0c0"], brightness: 37 },
   { ...base, wrapEdo: true },
   { ...base, wrapEdo: true, symmetricRows: true, palette: ["#ffa97a", "#a600ff", "#3700ff", "#7414fa"] },
   { ...base, scheme: "piano" },
-  { ...base, scheme: "piano", piano: { ...base.piano, centres: true }, lightenCDE: true, lightenCDEAmount: 70 },
+  { ...base, scheme: "piano", piano: { ...base.piano, centres: true }, landmarks: marks([4, 5, 6], 70) },
   { ...base, scheme: "partitions",
     partitions: [{ width: 7, color: "#fa1414" }, { width: 2, color: "#00ff00" }, { width: 3, color: "#0000ff" }],
     anchorLetter: 2, anchorPartition: 1 },
@@ -221,7 +226,7 @@ for (const tuning of TUNINGS) for (const layout of LAYOUTS) for (let rotation = 
         const cf = colourFrame(cg, g);
         if (cf === null) {
           // Only a wrap can make a scheme too big for one frame.
-          ok(cg.wrapEdo && wrapEdoOf(tuning) !== null,
+          ok(cg.wrapEdo && wrapSizeOf(tuning) !== null,
              `${JSON.stringify(tuning)} ${JSON.stringify(layout)} ${cg.scheme}: the app builds a Y frame`);
           continue;
         }

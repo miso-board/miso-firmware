@@ -2,11 +2,11 @@
 //
 // Two libraries, with a line between them. Xentonal (./xentonal, the
 // TypeScript copy of the library the firmware runs) does every calculation that
-// produces a sound or a frame: cents, MIDI notes, Hz, the `X` frame. meantonal
-// is kept for the words the UI still speaks, which are all diatonic: note names
-// like "D4", interval names, and layouts written as (w, h) matrices. The section
-// "Xentonal" below converts between the two. It stays diatonic until the UI
-// can say other scales.
+// produces a sound or a frame: cents, MIDI notes, Hz, the `X` frame, and names
+// every note in its scale's own letters (see "Names"). meantonal is kept for
+// interval names in the diatonic ("perfect fifth") and the (w, h) spelling
+// the Scala export and the checks use. The section "Xentonal" below converts
+// between the two.
 //
 // meantonal represents a pitch as a 2-vector (w, h) — whole steps and diatonic
 // semitones above C₋₁ — where an octave is (5, 2) and a sharp is (1, −1).
@@ -24,7 +24,7 @@
 //    tuning, heard through any of its MOS scales. Meantone is a fifth on an
 //    octave at depth 4, and an EDO is just one way to give the generator.
 
-import { Pitch, Interval, Map2D, MapVec, SPN } from "meantonal";
+import { Pitch, Interval, Map2D, MapVec } from "meantonal";
 import {
   Tuning as XtTuning, Mos, Layout as XtLayout, Pitch as XtPitch, Interval as XtInterval, MAX_DEPTH,
   type Map2D as XtMap2D, type Key as XtKey,
@@ -173,7 +173,7 @@ function layoutKeys(
  */
 export function stepName(g: PitchGenerator, dx: number, dy: number): string {
   if (hasDiatonicLetters(g.tuning)) return stepIntervalName(layoutMatrix(g), dx, dy);
-  const geo = xtGeometry({ ...g, anchorNote: "F4", anchorKey: [0, 0] });
+  const geo = xtGeometry({ ...g, anchorNote: "", anchorPitch: REFERENCE, anchorKey: [0, 0] });
   const u = geo?.layout.pitch({ x: dx, y: dy });
   if (!geo || !u) return "—";
   let i = new XtInterval(u.p, u.g);
@@ -227,8 +227,8 @@ function rotateKey(k: XtKey, turns: number): XtKey {
  * the names and the colours drawn from them still have something to show.
  */
 export function layoutMatrix(g: Pick<PitchGenerator, "layout" | "rotation" | "tuning" | "customLayout">): Map2D {
-  const geo = xtGeometry({ ...g, anchorNote: "F4", anchorKey: [0, 0] })
-    ?? xtGeometry({ ...g, tuning: DEFAULT_TUNING, anchorNote: "F4", anchorKey: [0, 0] });
+  const geo = xtGeometry({ ...g, anchorNote: "", anchorPitch: REFERENCE, anchorKey: [0, 0] })
+    ?? xtGeometry({ ...g, tuning: DEFAULT_TUNING, anchorNote: "", anchorPitch: REFERENCE, anchorKey: [0, 0] });
   if (geo === null) return new Map2D(1, 0, 0, 1);
   const at = (x: number, y: number) => {
     const u = geo.layout.pitch({ x, y })!; // den is 1: every layout's keys have determinant ±1
@@ -243,7 +243,7 @@ export function layoutMatrix(g: Pick<PitchGenerator, "layout" | "rotation" | "tu
  * the east and up-right keys play. What choosing Custom starts from.
  */
 export function layoutAsCustom(g: PitchGenerator): CustomLayout | null {
-  const geo = xtGeometry({ ...g, rotation: 0, anchorNote: "F4", anchorKey: [0, 0] });
+  const geo = xtGeometry({ ...g, rotation: 0, anchorNote: "", anchorPitch: REFERENCE, anchorKey: [0, 0] });
   if (geo === null) return null;
   const at = (x: number, y: number) => geo.layout.pitch({ x, y })!;
   const e = at(1, 0), ur = at(1, -1);
@@ -286,14 +286,20 @@ export function stepIntervalName(matrix: Map2D, dx: number, dy: number): string 
   return down ? `${name} down` : name;
 }
 
+const SUPERSCRIPT = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+
+/**
+ * Sharps or flats: ♯, ♯♯, ♯♯♯, then ♯⁴, ♯⁵ … The count is a superscript so a
+ * name stays readable, and readable back: "F♯⁴17" is F quadruple-sharp 17.
+ */
 function glyphs(n: number): string {
   if (n === 0) return "";
   const g = n > 0 ? "♯" : "♭";
   const count = Math.abs(n);
-  return count <= 3 ? g.repeat(count) : `${g}×${count}`;
+  return count <= 3 ? g.repeat(count) : g + [...String(count)].map((d) => SUPERSCRIPT[Number(d)]).join("");
 }
 
-/** Row label for an accidental: ♭♭, ♭, ♮, ♯, ♯♯, ♯×4 … */
+/** Row label for an accidental: ♭♭, ♭, ♮, ♯, ♯♯, ♯⁴ … */
 export function accidentalLabel(n: number): string {
   return n === 0 ? "♮" : glyphs(n);
 }
@@ -528,13 +534,18 @@ export function edoOf(t: Tuning): number | null {
 }
 
 /**
- * Whether the scale is seven notes to an octave, which is what the parts of
- * the app that still speak diatonic (letter landmarks, wrapping colour rows to
- * an EDO) can describe. Note names are meantonal's in any tuning for now.
+ * Whether the scale is the diatonic: 5L 2s on the octave, or 7-EDO, where its
+ * two step sizes meet. Its notes are named F G A B C D E with octave numbers,
+ * as everywhere else in music, and its intervals get their usual names. Any
+ * other scale, 2L 5s included, is lettered A, B, C … from the reference (see
+ * `pitchName`).
  */
 export function hasDiatonicLetters(t: Tuning): boolean {
   if (!isOctave(t.period)) return false;
-  return scaleOf(t)?.notes === 7;
+  const mos = scaleOf(t);
+  if (mos?.notes !== 7) return false;
+  const s = mos.signature;
+  return s === null || (s.large === 5 && s.small === 2);
 }
 
 /**
@@ -571,6 +582,9 @@ export function tuningLabel(t: Tuning): string {
 // five generators down. In a meantone tuning those are octaves and fifths; in
 // any other they are the same moves along the chain, so a layout written as
 // whole tones and semitones still lays out every pitch of any tuning.
+
+/** Xentonal's reference pitch, F4 in the diatonic. */
+const REFERENCE: PG = { p: 0, g: 0 };
 
 /** F4 in meantonal's (w, h): Xentonal's reference pitch. */
 const XT_REFERENCE = { w: 27, h: 11 };
@@ -626,6 +640,117 @@ export function scaleOf(t: Tuning): Mos | null {
   return xt === null || depth === null ? null : Mos.fromTuning(xt, depth);
 }
 
+// --- Names ------------------------------------------------------------------
+//
+// A note is named by its scale, through Xentonal (`Mos.name`): a letter, the
+// number of chromas it is raised or lowered by, and which period it is in.
+//
+//  - The diatonic (5L 2s on the octave) is named as everyone names it: letters
+//    F G A B C D E, sharps and flats, and octave numbers that change at C. The
+//    reference is F4, so these are exactly scientific pitch notation.
+//  - Any other scale is lettered A, B, C … upward from the reference, which is
+//    A4, with the number counting periods: A4 … then A5 a period up. Past Z the
+//    letters go on as AA, AB …
+//
+// A chroma raises a note a sharp, whatever size that is in the scale; the
+// accidental rows of the colour scheme are counted in the same chromas.
+
+/** The diatonic's letters, from the reference up. */
+export const DIATONIC_LETTERS = ["F", "G", "A", "B", "C", "D", "E"] as const;
+
+/** The register the reference is in. */
+const REFERENCE_REGISTER = 4;
+
+/** A plain letter for a letter index: 0 → A, 25 → Z, 26 → AA. */
+function plainLetter(i: number): string {
+  let s = "";
+  for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+  return s;
+}
+
+function plainIndex(s: string): number {
+  let n = 0;
+  for (const ch of s) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+
+/** The name of letter `i` (counted from the reference's) in a tuning's scale. */
+export function letterName(t: Tuning, i: number): string {
+  return hasDiatonicLetters(t) ? DIATONIC_LETTERS[((i % 7) + 7) % 7] : plainLetter(i);
+}
+
+/** A few pitches by their diatonic names, as (p, g) from the reference F4. */
+export const C4_PITCH: PG = { p: -1, g: 1 };
+export const D4_PITCH: PG = { p: -2, g: 3 };
+export const A4_PITCH: PG = { p: -2, g: 4 };
+
+/**
+ * The name of a pitch, (p, g) over `den`, in a tuning's scale: "C♯4", or
+ * "D♭3" in another scale. A pitch between letters (a fraction of a small step
+ * above one, possible only with `den` > 1) gets "+n/den" after the letter.
+ * `register: false` leaves the number off. Null for an unusable tuning.
+ */
+export function pitchName(t: Tuning, u: PG, opts: { den?: number; register?: boolean } = {}): string | null {
+  const mos = scaleOf(t);
+  const den = opts.den ?? 1;
+  const nm = mos?.name(u, den);
+  if (!mos || !nm) return null;
+  const diatonic = hasDiatonicLetters(t);
+  const letter = diatonic ? DIATONIC_LETTERS[nm.letter] : plainLetter(nm.letter);
+  const between = nm.fraction === 0 ? "" : `+${nm.fraction}/${den}`;
+  // Chromas are counted over den as well; a whole number of them is what any
+  // layout here produces.
+  const chroma = nm.chroma % den === 0 ? glyphs(nm.chroma / den) : `${nm.chroma}/${den}♯`;
+  if (opts.register === false) return `${letter}${between}${chroma}`;
+  const register = REFERENCE_REGISTER + nm.period + (diatonic && nm.letter >= 4 ? 1 : 0);
+  return `${letter}${between}${chroma}${register}`;
+}
+
+const ACCIDENTALS = /([♯♭])([⁰¹²³⁴⁵⁶⁷⁸⁹]+)|𝄪|𝄫|♯|♭|#|b|x/gu;
+
+/**
+ * The pitch a name stands for in a tuning's scale, as (p, g) from the
+ * reference; the inverse of `pitchName`. Takes # and b for ♯ and ♭, x for a
+ * double sharp, and ♯⁴ for four. Null if it is not a note of the scale.
+ */
+export function pitchOfName(t: Tuning, name: string): XtPitch | null {
+  const mos = scaleOf(t);
+  const m = /^([A-Za-z][A-Z]*)(.*?)(-?\d{1,3})$/u.exec(name.trim());
+  if (!mos || !m) return null;
+  const letters = m[1][0].toUpperCase() + m[1].slice(1);
+  const diatonic = hasDiatonicLetters(t);
+  const letter = diatonic ? (DIATONIC_LETTERS as readonly string[]).indexOf(letters) : plainIndex(letters);
+  if (letter < 0 || letter >= mos.notes) return null;
+
+  let chroma = 0;
+  const rest = m[2].replace(ACCIDENTALS, (tok, glyph?: string, count?: string) => {
+    if (glyph) chroma += (glyph === "♯" ? 1 : -1) * Number([...count!].map((d) => SUPERSCRIPT.indexOf(d)).join(""));
+    else chroma += tok === "𝄪" || tok === "x" ? 2 : tok === "𝄫" ? -2 : tok === "♯" || tok === "#" ? 1 : -1;
+    return "";
+  });
+  if (rest !== "") return null;
+
+  const register = Number(m[3]);
+  const period = register - REFERENCE_REGISTER - (diatonic && letter >= 4 ? 1 : 0);
+  const u = mos.pitchOf({ letter, period, fraction: 0, chroma }, 1);
+  return u === null ? null : new XtPitch(u.p, u.g);
+}
+
+/**
+ * A name in one tuning's scale, said in another's: the same pitch, renamed.
+ * What keeps the anchor note and concert pitch where they are when the scale
+ * changes underneath them. Unchanged if either tuning cannot name it.
+ */
+export function renameNote(from: Tuning, to: Tuning, name: string): string {
+  const u = pitchOfName(from, name);
+  return (u && pitchName(to, u)) ?? name;
+}
+
+/** A diatonic pitch's name in a tuning's scale: the default anchor and concert pitch, said in it. */
+export function nameOf(t: Tuning, u: PG, fallback: string): string {
+  return pitchName(t, u) ?? fallback;
+}
+
 /**
  * MIDI cents of Xentonal's reference, F4, with every C on a 12-TET C. C4 is a
  * generator up and a period down from F4, so F4 sits that far above 6000¢:
@@ -654,7 +779,7 @@ function midiFloatUnshifted(t: Tuning, p: Pitch): number {
  * with a note.
  */
 export interface Reference {
-  /** SPN, e.g. "C4". */
+  /** A note of the scale, e.g. "C4" (see `pitchName`). */
   note: string;
   hz: number;
 }
@@ -672,12 +797,21 @@ export const DEFAULT_REFERENCE: Reference = { note: "C4", hz: 440 * 2 ** (-9 / 1
 export const REFERENCE_HZ_MIN = 20;
 export const REFERENCE_HZ_MAX = 8000;
 
-/** Why a reference cannot be used, or null if it can. */
-export function referenceError(ref: Reference): string | null {
-  try {
-    SPN.toPitch(ref.note);
-  } catch {
-    return `"${ref.note}" isn't a note name — try C4, A4 or F#3.`;
+/** Some names of a tuning's notes, for messages: "C4, A4 or F#3" in the diatonic. */
+function exampleNames(t: Tuning): string {
+  if (hasDiatonicLetters(t)) return "C4, A4 or F#3";
+  const n = scaleOf(t)?.notes ?? 1;
+  return n >= 2 ? `A4, ${letterName(t, n - 1)}3 or B#4` : "A4 or A#3";
+}
+
+/**
+ * Why a reference cannot be used, or null if it can. Its note is a name in the
+ * tuning's own scale (see `pitchName`); an unusable tuning has no scale to
+ * check it against, so then only the frequency is checked.
+ */
+export function referenceError(ref: Reference, t?: Tuning): string | null {
+  if (t !== undefined && scaleOf(t) !== null && pitchOfName(t, ref.note) === null) {
+    return `"${ref.note}" isn't a note of this scale — try ${exampleNames(t)}.`;
   }
   if (!Number.isFinite(ref.hz) || ref.hz < REFERENCE_HZ_MIN || ref.hz > REFERENCE_HZ_MAX) {
     return `Concert pitch must be between ${REFERENCE_HZ_MIN} and ${REFERENCE_HZ_MAX} Hz.`;
@@ -694,9 +828,11 @@ export function referenceError(ref: Reference): string | null {
  * its frequency, and every other note keeps its interval from it.
  */
 export function referenceOffsetCents(t: Tuning, ref: Reference = DEFAULT_REFERENCE): number {
-  if (referenceError(ref) !== null) return 0; // an unusable one changes nothing
+  const xt = xtTuning(t);
+  const u = pitchOfName(t, ref.note);
+  if (xt === null || u === null || referenceError(ref, t) !== null) return 0; // an unusable one changes nothing
   const want = 69 + 12 * Math.log2(ref.hz / 440);
-  const cents = (want - midiFloatUnshifted(t, SPN.toPitch(ref.note))) * 100;
+  const cents = (want - (referenceUnshifted(xt) + u.cents(xt)) / 100) * 100;
   // The default is zero up to float32 noise in Xentonal's cents; make it
   // exactly zero.
   return Math.abs(cents) < 1e-3 ? 0 : cents;
@@ -818,7 +954,7 @@ export interface PitchGenerator {
   /** The intervals of the custom layout; kept when another layout is chosen. */
   customLayout?: CustomLayout;
   tuning: Tuning;
-  /** SPN, e.g. "D4". */
+  /** A note of the scale, e.g. "D4" (see `pitchName`); renamed with the scale. */
   anchorNote: string;
   /** Which grid coordinate that note sits on. */
   anchorKey: [number, number];
@@ -829,7 +965,7 @@ export interface PitchGenerator {
    * (0–5, so 60° each). See `layoutMatrix`.
    */
   rotation: number;
-  /** Concert pitch: this note, in SPN… */
+  /** Concert pitch: this note of the scale… */
   referenceNote: string;
   /** …sounds at this frequency. See `Reference`. */
   referenceHz: number;
@@ -863,19 +999,15 @@ export function defaultPitchMap(): PitchMap {
  * The anchor vector a generator implies: the pitch offset that puts
  * `anchorNote` on `anchorKey`.
  *
- * anchor = SPN(note) − M·key. With the defaults this reproduces the firmware's
+ * anchor = note − M·key. With the defaults this reproduces the firmware's
  * compiled-in constants exactly — Bosanquet D4 on (3,3) gives (23, 7),
  * Wicki-Hayden gives (29, 13) and the Harmonic Table (23, 13), which are the
  * literals in `LAYOUTS` above.
  */
 export function anchorVec(g: PitchGenerator): { w: number; h: number } {
   const matrix = layoutMatrix(g);
-  let note: Pitch;
-  try {
-    note = SPN.toPitch(g.anchorNote);
-  } catch {
-    note = SPN.toPitch(DEFAULT_PITCH_GENERATOR.anchorNote);
-  }
+  const u = anchorPitchOf(g);
+  const note = { w: XT_REFERENCE.w + 5 * u.p + 3 * u.g, h: XT_REFERENCE.h + 2 * u.p + u.g };
   const v = matrix.map(new MapVec(g.anchorKey[0], g.anchorKey[1]));
   return { w: note.w - v.x, h: note.h - v.y };
 }
@@ -911,12 +1043,19 @@ export interface XtGeometry {
 
 const geometryCache = new Map<string, XtGeometry | null>();
 
-function anchorPitchOf(g: PitchGenerator): Pitch {
-  try {
-    return SPN.toPitch(g.anchorNote);
-  } catch {
-    return SPN.toPitch(DEFAULT_PITCH_GENERATOR.anchorNote);
-  }
+/**
+ * The pitch the anchor key plays: `anchorNote`, named in the tuning's scale.
+ * A name the scale does not have falls back to D4's pitch, the default.
+ */
+function anchorPitchOf(g: Pick<PitchGenerator, "tuning" | "anchorNote"> & { anchorPitch?: PG }): XtPitch {
+  if (g.anchorPitch) return new XtPitch(g.anchorPitch.p, g.anchorPitch.g);
+  return pitchOfName(g.tuning, g.anchorNote) ?? new XtPitch(D4_PITCH.p, D4_PITCH.g);
+}
+
+/** Why an anchor note cannot be used, or null if it can. */
+export function anchorNoteError(g: Pick<PitchGenerator, "tuning" | "anchorNote">): string | null {
+  if (scaleOf(g.tuning) === null || pitchOfName(g.tuning, g.anchorNote) !== null) return null;
+  return `"${g.anchorNote}" isn't a note of this scale — try ${exampleNames(g.tuning)}.`;
 }
 
 /**
@@ -924,10 +1063,11 @@ function anchorPitchOf(g: PitchGenerator): Pitch {
  * custom layout.
  */
 export function xtGeometry(
-  g: Pick<PitchGenerator, "tuning" | "layout" | "rotation" | "anchorNote" | "anchorKey" | "customLayout">,
+  g: Pick<PitchGenerator, "tuning" | "layout" | "rotation" | "anchorNote" | "anchorKey" | "customLayout">
+    & { anchorPitch?: PG },
 ): XtGeometry | null {
   const custom = g.layout === "custom" ? customLayoutOf(g) : null;
-  const id = JSON.stringify([g.tuning, g.layout, custom, g.rotation ?? 0, g.anchorNote, g.anchorKey]);
+  const id = JSON.stringify([g.tuning, g.layout, custom, g.rotation ?? 0, g.anchorPitch ?? g.anchorNote, g.anchorKey]);
   const hit = geometryCache.get(id);
   if (hit !== undefined) return hit;
 
@@ -943,7 +1083,7 @@ export function xtGeometry(
       const keys: XtMap2D = { m00: k1.x, m01: k2.x, m10: k1.y, m11: k2.y };
       const steps: XtMap2D = { m00: s1.x, m01: s2.x, m10: s1.y, m11: s2.y };
       const anchorKey: XtKey = { x: g.anchorKey[0], y: g.anchorKey[1] };
-      const layout = XtLayout.create(keys, steps, anchorKey, xtPitch(anchorPitchOf(g as PitchGenerator)), mos);
+      const layout = XtLayout.create(keys, steps, anchorKey, anchorPitchOf(g), mos);
       if (layout) out = { tuning, mos, layout };
     }
   }
@@ -962,6 +1102,13 @@ export function keyCents(g: PitchGenerator, x: number, y: number): number | null
   const c = geo.layout.cents({ x, y }, geo.tuning);
   if (c === null) return null;
   return f32(referenceCents(g.tuning, referenceOf(g)) + c);
+}
+
+/** The name of the note a key plays, in the tuning's scale; "—" where there is none. */
+export function keyName(g: PitchGenerator, x: number, y: number): string {
+  const geo = xtGeometry(g);
+  const u = geo?.layout.pitch({ x, y });
+  return (geo && u && pitchName(g.tuning, u, { den: geo.layout.den })) ?? "—";
 }
 
 /**

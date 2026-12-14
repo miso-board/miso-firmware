@@ -13,7 +13,8 @@
   // generators, and starts from whatever layout was showing.
 
   import {
-    LAYOUTS, CENTRE_KEY, CUSTOM_LIMIT, generatePitchAt, hzAt, noteName, referenceOf, tuningError, stepName,
+    LAYOUTS, CENTRE_KEY, CUSTOM_LIMIT, keyName, keyCents, hzOfMidiCents, nameOf, D4_PITCH, tuningError, stepName,
+    anchorNoteError,
     rotateStep, harmonicTableAvailable, customLayoutOf, customLayoutError, layoutAsCustom, xtTuning,
     type LayoutId, type CustomLayout, type PG,
   } from "../lib/tuning";
@@ -28,13 +29,17 @@
   const pitchGen = $derived(activePitch().generator);
 
   // What the anchor key actually sounds. Equal to `anchorNote` when the note
-  // parses; when it does not, the generator falls back and this shows what the
-  // board is really doing rather than what was typed.
+  // is one of the scale's; when it is not, the generator falls back and this
+  // shows what the board is really doing rather than what was typed.
   const anchorActual = $derived.by(() => {
     if (tuningError(pitchGen.tuning)) return null;
-    const p = generatePitchAt(pitchGen, pitchGen.anchorKey[0], pitchGen.anchorKey[1]);
-    return { name: noteName(p), hz: hzAt(pitchGen.tuning, p, referenceOf(pitchGen)) };
+    const [x, y] = pitchGen.anchorKey;
+    const cents = keyCents(pitchGen, x, y);
+    return cents === null ? null : { name: keyName(pitchGen, x, y), hz: hzOfMidiCents(cents) };
   });
+  const anchorError = $derived(anchorNoteError(pitchGen));
+  // D4's pitch, named in this scale: the default anchor.
+  const homeNote = $derived(nameOf(pitchGen.tuning, D4_PITCH, "D4"));
 
   function nudgeAnchorKey(axis: 0 | 1, delta: number) {
     const key: [number, number] = [pitchGen.anchorKey[0], pitchGen.anchorKey[1]];
@@ -234,9 +239,10 @@
         class="btn mono text-sm normal-case tracking-normal"
         style="width: 72px"
         value={pitchGen.anchorNote}
-        onchange={(e) => updatePitchGenerator({ anchorNote: e.currentTarget.value.trim() || "D4" })}
-        aria-label="Anchor note in scientific pitch notation"
-        title="Scientific pitch notation, e.g. D4, F#3, Bb5"
+        style:border-color={anchorError ? "var(--crit)" : undefined}
+        onchange={(e) => updatePitchGenerator({ anchorNote: e.currentTarget.value.trim() || homeNote })}
+        aria-label="Anchor note, named in the scale"
+        title={anchorError ?? "A note of the scale: D4, F#3, Bb5 in the diatonic; A4, C#3 … in any other"}
       />
     </label>
 
@@ -261,9 +267,14 @@
 
     <button
       class="btn text-sm"
-      onclick={() => updatePitchGenerator({ anchorKey: [CENTRE_KEY[0], CENTRE_KEY[1]], anchorNote: "D4" })}
-    >Re-centre on D4</button>
+      onclick={() => updatePitchGenerator({ anchorKey: [CENTRE_KEY[0], CENTRE_KEY[1]], anchorNote: homeNote })}
+    >Re-centre on {homeNote}</button>
   </div>
+  {#if anchorError}
+    <p class="note" style="border-color: var(--crit); color: var(--crit)">
+      {anchorError} Until it is fixed, {homeNote} is on that key.
+    </p>
+  {/if}
 </section>
 
 <style>

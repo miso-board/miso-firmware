@@ -11,28 +11,35 @@
 // the pitch at its coordinate, which is a function of absolute position.
 //
 // WHICH pitch is not the colour layer's to choose. The rows follow the preset's
-// pitch generator — its layout and its anchor — so a key is always coloured by
-// the accidental of the note it actually plays. There is deliberately no way to
-// colour by one layout while sounding another.
+// pitch generator — its tuning, layout and anchor — so a key is always coloured
+// by the note it actually plays. There is deliberately no way to colour by one
+// layout while sounding another.
+//
+// Everything is said along the scale's chain of generators (Xentonal's chain
+// position): the chain of fifths in the diatonic, … B♭ F C G D A E B F♯ …, and
+// the same idea in any other scale. Its N naturals are the positions 0 … N−1,
+// the reference's letter first; each N further along is one more chroma (a
+// sharp, in the scale's own terms), and each N back one fewer.
 
 import { LED_POS, cellKey } from "./layout";
 import {
-  accidentalLabel, edoOf, hasDiatonicLetters, xtGeometry, writeGeometry, geometryBoardError, XT_GEOMETRY_LEN,
+  edoOf, effectiveDepth, pitchName, scaleOf, xtTuning, xtGeometry, writeGeometry,
+  geometryBoardError, XT_GEOMETRY_LEN,
   type LayoutId, type PitchGenerator, type Tuning, type XtGeometry,
 } from "./tuning";
 import { chainPartition, chainWrap } from "./xentonal/index.ts";
 import { parseHex, toHex } from "./ledColor";
 
 /**
- * One slice of the chain of fifths, and the colour of every note inside it.
+ * One slice of the chain, and the colour of every note inside it.
  *
- * Colouring is a partition of the chain of fifths: … B♭ F C G D A E B F♯ …
- * is cut into consecutive runs, and a key takes the colour of the run its note
- * falls in. The partitions repeat end to end, so a scheme of total width P
- * colours two notes alike whenever they are P fifths apart.
+ * Colouring is a partition of the chain: … B♭ F C G D A E B F♯ … in the
+ * diatonic is cut into consecutive runs, and a key takes the colour of the run
+ * its note falls in. The partitions repeat end to end, so a scheme of total
+ * width P colours two notes alike whenever they are P generators apart.
  */
 export interface Partition {
-  /** How many adjacent fifths it spans. */
+  /** How many adjacent generators (fifths, in the diatonic) it spans. */
   width: number;
   /** Colour at full brightness. */
   color: string;
@@ -41,23 +48,21 @@ export interface Partition {
 export const PARTITION_WIDTH_MAX = 31;
 export const PARTITIONS_MAX = 12;
 
-/** The naturals in chain-of-fifths order; the index is the note's fifths position. */
-export const FIFTHS_LETTERS = ["F", "C", "G", "D", "A", "E", "B"] as const;
-
 /**
  * Parameters of a procedurally generated (row-coloured) scheme.
  *
  * Only what the rows LOOK like. Where they fall comes from the pitch generator.
  *
- * Two ways of saying how the chain of fifths is cut up, chosen by `scheme`.
- * Both sets of fields are kept whichever is active, so switching back and forth
+ * Three ways of saying how the chain is cut up, chosen by `scheme`. Every
+ * set of fields is kept whichever is active, so switching back and forth
  * loses nothing:
  *
- *  - "accidental": equal slices of seven fifths starting on F — the naturals,
- *    the sharps, the flats and so on — one `palette` entry each.
- *  - "piano": seven then five, repeating every twelve fifths — the naturals
- *    one colour and the sharps and flats another, as on a piano. Optionally the
- *    middle key of each run of three gets a colour of its own.
+ *  - "accidental": equal slices of N (the scale's size) starting on the
+ *    reference's letter — the naturals, the sharps, the flats and so on — one
+ *    `palette` entry each.
+ *  - "piano": the naturals, then the notes the next scale up adds, repeating:
+ *    seven then five in the diatonic, as a piano's white and black keys.
+ *    Optionally the middle note of each run gets a colour of its own.
  *  - "partitions": slices of any widths, pinned by naming the natural that
  *    starts one of them.
  *
@@ -76,9 +81,9 @@ export interface GeneratorParams {
   autoColors: boolean;
   scheme: "accidental" | "piano" | "partitions";
   /**
-   * "accidental" scheme, in an EDO: wrap the chain of fifths at the EDO's size,
-   * so each of its notes is coloured once rather than the rows running on into
-   * ever more remote accidentals that only repeat notes already coloured. See
+   * "accidental" scheme, in an EDO: wrap the chain at the EDO's size, so each
+   * of its notes is coloured once rather than the rows running on into ever
+   * more remote accidentals that only repeat notes already coloured. See
    * `edoWrap`. Ignored in a tuning that is not an EDO.
    */
   wrapEdo: boolean;
@@ -90,15 +95,19 @@ export interface GeneratorParams {
   symmetricRows: boolean;
   /**
    * "partitions" scheme: the partitions are mirrored about the first. The list
-   * is then centre-first, the partitions above it in rising fifths; the same
+   * is then centre-first, the partitions above it rising along the chain; the same
    * ones are laid out below it in reverse.
    */
   symmetricPartitions: boolean;
   /** "piano" scheme. */
   piano: PianoColors;
-  /** "partitions" scheme: the slices, in rising fifths order. */
+  /** "partitions" scheme: the slices, in rising order along the chain. */
   partitions: Partition[];
-  /** "partitions" scheme: the natural that starts a partition, as an index into FIFTHS_LETTERS. */
+  /**
+   * "partitions" scheme: the natural that starts a partition, as its chain
+   * position (0 is the reference's letter: F, C, G … in the diatonic). Taken
+   * modulo the scale's size, so it is always a natural.
+   */
   anchorLetter: number;
   /** "partitions" scheme: which partition that natural starts. */
   anchorPartition: number;
@@ -110,55 +119,109 @@ export interface GeneratorParams {
   brightness: number;
   /**
    * Landmarks: keys lightened toward white so the hand can find its place.
-   * Which one applies depends on the layout (`landmarkFor`), and each keeps its
-   * own setting so switching layouts does not lose the other.
-   *
-   * Wicki-Hayden: lighten C, D and E — the left half of each row.
+   * Each layout keeps its own, so switching layouts loses nothing: C D E under
+   * Wicki-Hayden (the left half of each row) is a different aid from one
+   * letter down the columns of Bosanquet.
    */
-  lightenCDE: boolean;
-  /** How far toward white those go: 0 unchanged, 100 white. */
-  lightenCDEAmount: number;
-  /** Bosanquet: lighten every key of one letter. */
-  lightenLetter: boolean;
-  /** Which letter, as an index into LANDMARK_LETTERS (C = 0 … B = 6). */
-  lightenLetterIndex: number;
-  /** How far toward white that letter goes. Separate from Wicki-Hayden's amount. */
-  lightenLetterAmount: number;
+  landmarks: Record<LayoutId, Landmark>;
+}
+
+/** Letters lightened on every key spelled with them, whatever the accidental. */
+export interface Landmark {
+  on: boolean;
+  /** Letters, counted from the reference's (F = 0, C = 4 in the diatonic). */
+  letters: number[];
+  /** How far toward white: 0 unchanged, 100 white. */
+  amount: number;
 }
 
 /** The colours of the "piano" scheme, at full brightness. */
 export interface PianoColors {
-  /** The seven naturals. */
+  /** The naturals. */
   natural: string;
-  /** The five sharps, and the five flats. */
+  /** The notes the next scale up adds: the five sharps, and the five flats, in the diatonic. */
   accidental: string;
-  /** Give the middle key of each run of three its own colour. */
+  /** Give the middle note of each run its own colour (see `pianoMiddles`). */
   centres: boolean;
-  /** D — the middle of C D E, and of the naturals as a whole. */
+  /** The middle natural: D in the diatonic, the middle of C D E. */
   centreNatural: string;
-  /** G♯ / A♭ — the middle of the three sharps or flats that sit together. */
+  /** The middle added note: G♯ / A♭ in the diatonic. */
   centreAccidental: string;
 }
 
-/** The letters in scale order, which is the order of a pitch's `pc7`. */
-export const LANDMARK_LETTERS = ["C", "D", "E", "F", "G", "A", "B"] as const;
+/** The default lighten amount.
+ *  Paler, not brighter, so it stays distinct from the firmware's velocity glow
+ *  (which brightens a key's own colour while held). */
+export const LIGHTEN_DEFAULT = 35;
 
-/** Which kind of landmark a layout uses, if any. */
-export function landmarkFor(layout: LayoutId): "cde" | "letter" | "none" {
-  return layout === "wicki-hayden" ? "cde" : layout === "bosanquet" ? "letter" : "none";
+/** The most letters a landmark can name: the board's mask is 32 bits. */
+export const LANDMARK_LETTERS_MAX = 32;
+
+/** C, D and E in the diatonic, counted from F. */
+const CDE = [4, 5, 6];
+/** C. */
+const C_LETTER = 4;
+
+/** Each layout's landmark when nothing has been chosen: off, at the default amount. */
+export function defaultLandmarks(): Record<LayoutId, Landmark> {
+  const one = (letters: number[]): Landmark => ({ on: false, letters, amount: LIGHTEN_DEFAULT });
+  return {
+    bosanquet: one([C_LETTER]),
+    "wicki-hayden": one([...CDE]),
+    "harmonic-table": one([C_LETTER]),
+    custom: one([C_LETTER]),
+  };
+}
+
+/** A layout's landmark, whatever a generator holds. */
+export function landmarkOf(p: GeneratorParams, layout: LayoutId): Landmark {
+  return p.landmarks?.[layout] ?? defaultLandmarks()[layout];
 }
 
 /**
- * The letters a generator lightens under a layout, as a bit per `pc7` (C = bit
- * 0 … B = bit 6). Zero means no landmark. This is the form the firmware takes.
+ * The letters a generator lightens under a layout in a scale of `notes`
+ * letters, a bit each counted from the reference's (bit 0), as the board takes
+ * them. Letters the scale does not have are dropped. Zero means no landmark.
  */
-export function lightenMask(p: GeneratorParams, layout: LayoutId): number {
-  const kind = landmarkFor(layout);
-  if (kind === "none") return 0;
-  if (kind === "cde") return p.lightenCDE ? 0b0000111 : 0;
-  if (!p.lightenLetter) return 0;
-  const i = Math.round(p.lightenLetterIndex ?? 0);
-  return i >= 0 && i < 7 ? 1 << i : 0;
+export function lightenMask(p: GeneratorParams, layout: LayoutId, notes: number): number {
+  const l = landmarkOf(p, layout);
+  if (!l.on) return 0;
+  let mask = 0;
+  for (const i of l.letters) {
+    if (Number.isInteger(i) && i >= 0 && i < notes && i < LANDMARK_LETTERS_MAX) mask |= 1 << i;
+  }
+  return mask >>> 0;
+}
+
+/**
+ * Each layout's landmark, from a stored generator. Presets from before landmarks were per layout carry
+ * Wicki-Hayden's "lighten C D E" and Bosanquet's one letter (counted from C)
+ * as flat fields instead; those become the two layouts' landmarks.
+ */
+export function normaliseLandmarks(raw: any): Record<LayoutId, Landmark> {
+  const percent = (v: unknown): number =>
+    Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(Number(v)))) : LIGHTEN_DEFAULT;
+  const out = defaultLandmarks();
+  const one = (l: any, fallback: Landmark): Landmark => ({
+    on: l?.on === true,
+    letters: Array.isArray(l?.letters)
+      ? [...new Set<number>(l.letters.filter((i: unknown) => Number.isInteger(i) && (i as number) >= 0 && (i as number) < LANDMARK_LETTERS_MAX))].sort((a, b) => a - b)
+      : fallback.letters,
+    amount: l && "amount" in l ? percent(l.amount) : fallback.amount,
+  });
+  if (raw.landmarks && typeof raw.landmarks === "object") {
+    for (const id of Object.keys(out) as LayoutId[]) out[id] = one(raw.landmarks[id], out[id]);
+    return out;
+  }
+  if ("lightenCDE" in raw || "lightenLetter" in raw) {
+    out["wicki-hayden"] = { ...out["wicki-hayden"], on: raw.lightenCDE === true,
+      amount: percent(raw.lightenCDEAmount ?? raw.lightenAmount) };
+    const i = Number.isInteger(raw.lightenLetterIndex) && raw.lightenLetterIndex >= 0 && raw.lightenLetterIndex < 7
+      ? raw.lightenLetterIndex : 0;
+    out.bosanquet = { on: raw.lightenLetter === true, letters: [(i + 4) % 7],
+      amount: percent(raw.lightenLetterAmount ?? raw.lightenAmount) };
+  }
+  return out;
 }
 
 /**
@@ -166,15 +229,10 @@ export function lightenMask(p: GeneratorParams, layout: LayoutId): number {
  * sent. Each landmark has its own, so tuning one layout's does not move another's.
  */
 export function lightenPercent(p: GeneratorParams, layout: LayoutId): number {
-  const raw = landmarkFor(layout) === "cde" ? p.lightenCDEAmount : p.lightenLetterAmount;
+  const raw = landmarkOf(p, layout).amount;
   const v = Number.isFinite(raw) ? raw : LIGHTEN_DEFAULT;
   return Math.min(100, Math.max(0, Math.round(v)));
 }
-
-/** The default lighten amount.
- *  Paler, not brighter, so it stays distinct from the firmware's velocity glow
- *  (which brightens a key's own colour while held). */
-export const LIGHTEN_DEFAULT = 35;
 
 /**
  * A preset's LED mapping.
@@ -206,11 +264,7 @@ export const DEFAULT_GENERATOR: GeneratorParams = {
   palette: ["#fa1414", "#fa6414", "#c8c814", "#32fa32", "#3232fa"],
   startAccidental: -2,
   brightness: 10,
-  lightenCDE: false,
-  lightenCDEAmount: LIGHTEN_DEFAULT,
-  lightenLetter: false,
-  lightenLetterIndex: 0,
-  lightenLetterAmount: LIGHTEN_DEFAULT,
+  landmarks: defaultLandmarks(),
   // The default palette's naturals and sharps, with its flats and double sharps
   // for the two centre keys.
   piano: {
@@ -229,130 +283,207 @@ export function defaultGenerator(): GeneratorParams {
     palette: [...DEFAULT_GENERATOR.palette],
     partitions: [],
     piano: { ...DEFAULT_GENERATOR.piano },
+    landmarks: defaultLandmarks(),
   };
 }
 
 const mod = (v: number, m: number): number => ((v % m) + m) % m;
 
-/** A note's position on the chain of fifths, with F natural at 0, C at 1, F♯ at 7. */
-export function fifthsOf(pitch: { chroma: number }): number {
-  return pitch.chroma + 1;
+/** What the colours need to know of a tuning's scale: its size, and which way its chain runs. */
+export interface ChainShape {
+  /** N: the naturals are chain positions 0 … N−1. */
+  notes: number;
+  /** +1 if a chroma is N positions up the chain, −1 if N down (Xentonal's σ). */
+  sigma: 1 | -1;
 }
 
-/** Name of a chain-of-fifths position, without an octave: 0 → F, 7 → F♯, −1 → B♭. */
-export function fifthsName(i: number): string {
-  const acc = Math.floor(i / 7);
-  return FIFTHS_LETTERS[mod(i, 7)] + (acc === 0 ? "" : accidentalLabel(acc));
+/** The diatonic's: seven naturals, sharps up the chain of fifths. */
+export const DIATONIC_SHAPE: ChainShape = { notes: 7, sigma: 1 };
+
+/** A tuning's chain shape; the diatonic's for an unusable tuning, so there is still something to draw. */
+export function chainShape(t: Tuning): ChainShape {
+  const mos = scaleOf(t);
+  if (mos === null) return DIATONIC_SHAPE;
+  return { notes: mos.notes, sigma: mos.sigma < 0 ? -1 : 1 };
 }
 
 /**
- * The accidental scheme, said as partitions: one slice of seven per palette
- * row, with F starting the naturals' slice. Colours every key identically.
+ * Name of a chain position, without a register: in the diatonic 0 → F,
+ * 7 → F♯, −1 → B♭; in other scales the scale's own letters.
+ */
+export function chainName(t: Tuning, position: number): string {
+  return pitchName(t, { p: 0, g: position }, { register: false }) ?? String(position);
+}
+
+/** The chroma (accidental row) of a chain position: 0 for the naturals, 1 a sharp further … */
+export function chainLevel(shape: ChainShape, position: number): number {
+  return shape.sigma * Math.floor(position / shape.notes);
+}
+
+/**
+ * The accidental scheme, said as partitions: one slice of N per palette row,
+ * with the reference's letter starting the naturals' slice. Colours every key
+ * identically, as long as the chain runs upward (σ = +1); where it runs the
+ * other way the rows are laid out in reverse along it.
  */
 export function partitionsFromAccidentals(
   p: Pick<GeneratorParams, "palette" | "startAccidental">,
+  shape: ChainShape = DIATONIC_SHAPE,
 ): Pick<GeneratorParams, "partitions" | "anchorLetter" | "anchorPartition"> {
   const n = Math.max(1, p.palette.length);
+  const rows = shape.sigma > 0 ? p.palette : [...p.palette].reverse();
+  const naturals = shape.sigma > 0 ? mod(-p.startAccidental, n) : mod(p.startAccidental + n - 1, n);
   return {
-    partitions: p.palette.map((color) => ({ width: 7, color })),
+    partitions: rows.map((color) => ({ width: shape.notes, color })),
     anchorLetter: 0,
-    anchorPartition: mod(-p.startAccidental, n),
+    anchorPartition: naturals,
   };
 }
 
 /**
- * The piano scheme, said as partitions starting on F.
+ * The runs of the piano scheme: the scale's naturals, then the notes the next
+ * scale up adds, repeating — 7 then 5 in the diatonic, since the next scale up
+ * is the 12-note chromatic. Where the scale has gone as deep as it goes (every
+ * step one size), there is nothing to add, and the naturals are all there is.
  *
- * Seven naturals then five sharps, repeating every twelve fifths — so the five
- * flats take the sharps' colour, and E♯ wraps round to the naturals'.
- *
- * With the centre keys on, each run of three alike gets its middle picked out:
- * D among the naturals (F C G · D · A E B along the fifths, and the middle of
- * C D E on the keys) and G♯ among the sharps (F♯ C♯ · G♯ · D♯ A♯). That is six
- * partitions, which is exactly what the firmware's frame carries.
+ * Every scale's naturals are chain positions 0 … N−1, the next scale's
+ * included, so the added notes always follow the naturals along the chain.
  */
-export function pianoPartitions(c: PianoColors): Partition[] {
-  if (!c.centres) {
-    return [
-      { width: 7, color: c.natural },
-      { width: 5, color: c.accidental },
-    ];
-  }
+export function pianoRuns(t: Tuning): { naturals: number; accidentals: number } {
+  const mos = scaleOf(t);
+  const depth = effectiveDepth(t);
+  const n = mos?.notes ?? 7;
+  if (mos === null || depth === null) return { naturals: 7, accidentals: 5 };
+  const next = scaleOf({ ...t, depth: depth + 1 });
+  const added = next !== null && next.notes > n ? next.notes - n : 0;
+  return { naturals: n, accidentals: added };
+}
+
+/** A run of `width` split about its middle note, if it has one: 7 → 3 1 3. */
+function aboutMiddle(width: number): number[] {
+  if (width < 3 || width % 2 === 0) return [width];
+  const side = (width - 1) / 2;
+  return [side, 1, side];
+}
+
+/** Whether a run has a middle note to pick out. */
+export function hasMiddle(width: number): boolean {
+  return aboutMiddle(width).length === 3;
+}
+
+/**
+ * The piano scheme, said as partitions starting on the reference's letter.
+ *
+ * In the diatonic: seven naturals then five sharps, repeating every twelve
+ * fifths — so the five flats take the sharps' colour, and E♯ wraps round to
+ * the naturals'.
+ *
+ * With the centres on, a run with a middle note gets it picked out: D among
+ * the naturals (F C G · D · A E B along the fifths, and the middle of C D E on
+ * the keys) and G♯ among the sharps (F♯ C♯ · G♯ · D♯ A♯). At most six
+ * partitions, which is what the firmware's frame carries.
+ */
+export function pianoPartitions(
+  c: PianoColors,
+  runs: { naturals: number; accidentals: number } = { naturals: 7, accidentals: 5 },
+): Partition[] {
+  const run = (width: number, color: string, centre: string): Partition[] => {
+    const parts = c.centres ? aboutMiddle(width) : [width];
+    return parts.map((w, i) => ({ width: w, color: parts.length === 3 && i === 1 ? centre : color }));
+  };
   return [
-    { width: 3, color: c.natural }, // F C G
-    { width: 1, color: c.centreNatural }, // D
-    { width: 3, color: c.natural }, // A E B
-    { width: 2, color: c.accidental }, // F♯ C♯
-    { width: 1, color: c.centreAccidental }, // G♯
-    { width: 2, color: c.accidental }, // D♯ A♯
+    ...run(runs.naturals, c.natural, c.centreNatural),
+    ...(runs.accidentals > 0 ? run(runs.accidentals, c.accidental, c.centreAccidental) : []),
   ];
 }
 
 /**
+ * The middle notes the piano scheme can pick out, by name: the natural one and
+ * the added one, each null where its run has no middle. The added one is given
+ * both ways it is spelled, a sharp and a flat (G♯ / A♭), since the run of
+ * added notes stands for both.
+ */
+export function pianoMiddles(t: Tuning): { natural: string | null; accidental: string | null } {
+  const runs = pianoRuns(t);
+  const natural = hasMiddle(runs.naturals) ? chainName(t, (runs.naturals - 1) / 2) : null;
+  if (!hasMiddle(runs.accidentals)) return { natural, accidental: null };
+  const at = runs.naturals + (runs.accidentals - 1) / 2;
+  const [up, down] = [chainName(t, at), chainName(t, at - runs.naturals - runs.accidentals)];
+  // The sharp first, as G♯ / A♭: up the chain is sharp where it runs upward.
+  return { natural, accidental: chainShape(t).sigma > 0 ? `${up} / ${down}` : `${down} / ${up}` };
+}
+
+/**
  * Accidental rows wrapped to an EDO of `period` notes: how wide each run along
- * the chain of fifths is, which accidental each stands for, and which run the
- * naturals are.
+ * the chain is, which accidental each stands for, and which run the naturals
+ * are, all in order along the chain.
  *
- * The naturals sit in the middle with whole accidentals of seven either side —
+ * The naturals sit in the middle with whole accidentals of N either side —
  * as many as fit, always the same number each side — and the remainder is
- * split between a partial row at each end, the sharp side taking the odd one:
+ * split between a partial row at each end, the sharp side taking the odd one.
+ * In the diatonic:
  *
  *   12-EDO   2 7 3            E♭ B♭ · F…B · F♯ C♯ G♯
  *   19-EDO   6 7 6
  *   31-EDO   5 7 7 7 5
  *
- * Both ends are at most seven: the remainder is under fourteen, so the flat
- * end is at most six and the sharp end at most seven (a whole row, only when
- * the remainder is 13 — 90-EDO). An EDO smaller than seven is a single run
- * centred on D.
+ * Both ends are at most N: the remainder is under 2N, so the flat end is at
+ * most N−1 and the sharp end at most N. An EDO no bigger than N is a single
+ * run centred on the middle natural (D in the diatonic).
  *
- * The flat end is never the larger, because the sharp end takes the odd one.
+ * Where the chain runs downward (σ = −1), the sharps are on the lower side of
+ * it, and everything is laid out mirrored.
  */
-export function edoWrap(period: number): {
+export function edoWrap(period: number, shape: ChainShape = DIATONIC_SHAPE): {
   widths: number[];
   accidentals: number[];
   naturals: number;
-  /** Where the window starts on the chain of fifths (F = 0): what the board is sent. */
+  /** Where the window starts on the chain (the reference's letter is 0): what the board is sent. */
   origin: number;
 } {
-  if (period <= 7) {
-    return { widths: [period], accidentals: [0], naturals: 0, origin: 3 - Math.floor((period - 1) / 2) };
+  const n = shape.notes;
+  if (period <= n) {
+    return { widths: [period], accidentals: [0], naturals: 0, origin: Math.floor((n - 1) / 2) - Math.floor((period - 1) / 2) };
   }
   let k = 0; // whole accidentals each side of the naturals
-  while (period - 7 * (2 * k + 3) >= 0) k++;
-  const rest = period - 7 * (2 * k + 1);
+  while (period - n * (2 * k + 3) >= 0) k++;
+  const rest = period - n * (2 * k + 1);
   const flat = Math.floor(rest / 2);
   const sharp = rest - flat;
+  // Along the chain, from its lower end: the side the flats are on first where σ = +1.
+  const [low, high] = shape.sigma > 0 ? [flat, sharp] : [sharp, flat];
   const widths: number[] = [];
   const accidentals: number[] = [];
-  if (flat > 0) {
-    widths.push(flat);
-    accidentals.push(-(k + 1));
+  if (low > 0) {
+    widths.push(low);
+    accidentals.push(-shape.sigma * (k + 1));
   }
-  for (let a = -k; a <= k; a++) {
-    widths.push(7);
-    accidentals.push(a);
+  for (let r = -k; r <= k; r++) {
+    widths.push(n);
+    accidentals.push(shape.sigma * r);
   }
-  if (sharp > 0) {
-    widths.push(sharp);
-    accidentals.push(k + 1);
+  if (high > 0) {
+    widths.push(high);
+    accidentals.push(shape.sigma * (k + 1));
   }
-  return { widths, accidentals, naturals: (flat > 0 ? 1 : 0) + k, origin: -(flat + 7 * k) };
+  return { widths, accidentals, naturals: (low > 0 ? 1 : 0) + k, origin: -(low + n * k) };
 }
 
 /**
- * The EDO a tuning's colour rows can be wrapped to, or null: an EDO of the
- * octave, with a seven-note scale, since the wrap's window is laid out in rows
- * of seven (see `edoWrap`).
+ * The size of the EDO a tuning's colour rows can be wrapped to, or null: how
+ * many notes its chain has before it comes round, per period. An exact tuning
+ * has it; one in cents has it where it is an EDO of the octave's fifth.
  */
-export function wrapEdoOf(t: Tuning): number | null {
-  return hasDiatonicLetters(t) ? edoOf(t) : null;
+export function wrapSizeOf(t: Tuning): number | null {
+  const xt = xtTuning(t);
+  if (xt === null) return null;
+  return xt.wrapPeriod ?? edoOf(t);
 }
 
-/** The EDO a generator wraps its colours to under a tuning, or null if it does not. */
+/** The EDO size a generator wraps its colours to under a tuning, or null if it does not. */
 export function wrapPeriod(g: GeneratorParams, pitchGen?: Pick<PitchGenerator, "tuning">): number | null {
   if (g.scheme !== "accidental" || !g.wrapEdo || !pitchGen) return null;
-  return wrapEdoOf(pitchGen.tuning);
+  return wrapSizeOf(pitchGen.tuning);
 }
 
 /** A centre-first list mirrored about its first entry: [c₂, c₁, c₀, c₁, c₂]. */
@@ -425,10 +556,10 @@ function usesPartitions(p: GeneratorParams): boolean {
 }
 
 /**
- * The chain-of-fifths position where each partition starts, for the cycle that
- * contains the anchor. Add or subtract the total width for the other cycles.
+ * The chain position where each partition starts, for the cycle that contains
+ * the anchor. Add or subtract the total width for the other cycles.
  */
-export function partitionStarts(p: GeneratorParams): number[] {
+export function partitionStarts(p: GeneratorParams, notes = 7): number[] {
   const starts: number[] = [];
   let at = 0;
   for (const part of p.partitions) {
@@ -436,15 +567,15 @@ export function partitionStarts(p: GeneratorParams): number[] {
     at += part.width;
   }
   const k = mod(p.anchorPartition ?? 0, Math.max(1, starts.length));
-  const shift = (p.anchorLetter ?? 0) - (starts[k] ?? 0);
+  const shift = mod(p.anchorLetter ?? 0, notes) - (starts[k] ?? 0);
   return starts.map((s) => s + shift);
 }
 
-/** Which partition a chain-of-fifths position falls in. */
-export function partitionIndexAt(p: GeneratorParams, fifths: number): number {
-  const starts = partitionStarts(p);
+/** Which partition a chain position falls in. */
+export function partitionIndexAt(p: GeneratorParams, position: number, notes = 7): number {
+  const starts = partitionStarts(p, notes);
   const total = p.partitions.reduce((sum, part) => sum + part.width, 0);
-  const pos = mod(fifths - starts[0], total);
+  const pos = mod(position - starts[0], total);
   let acc = 0;
   for (let i = 0; i < p.partitions.length; i++) {
     acc += p.partitions[i].width;
@@ -461,7 +592,7 @@ export function partitionIndexAt(p: GeneratorParams, fifths: number): number {
 
 /**
  * A generator reduced to what the board is sent: levels or partitions along
- * the chain of fifths, with any symmetry written out, the piano scheme spelled
+ * the chain, with any symmetry written out, the piano scheme spelled
  * as partitions and wrapped rows as a wrap window. Not limited to what one
  * frame holds: `colourFrame` checks that.
  */
@@ -469,39 +600,32 @@ export interface ColourScheme {
   kind: "levels" | "partitions";
   /** At full brightness. Levels cycle through them; each partition has one. */
   colours: string[];
-  /** Partitions only: fifths in each. */
+  /** Partitions only: chain positions in each. */
   widths: number[];
   /** Levels: the accidental given colours[0]. Partitions: where partition 0 starts (F = 0). */
   start: number;
   /** Fold the chain into this window before colouring, or null. */
   wrap: { period: number; origin: number } | null;
-  /** Letters to lighten, a bit each, counted from F as Xentonal counts them. */
+  /** Letters to lighten, a bit each, counted from the reference's as Xentonal counts them. */
   lighten: number;
   lightenPct: number;
   brightness: number;
 }
 
-/** A mask over C D E F G A B (bit 0 = C) as one over F G A B C D E (bit 0 = F). */
-function lettersFromF(pc7Mask: number): number {
-  let out = 0;
-  for (let i = 0; i < 7; i++) if ((pc7Mask >> i) & 1) out |= 1 << ((i + 4) % 7);
-  return out;
-}
-
 export function colourScheme(generator: GeneratorParams, pitchGen: PitchGenerator): ColourScheme {
+  const shape = chainShape(pitchGen.tuning);
   let p = expandSymmetric(generator);
   if (p.scheme === "piano") {
     p = {
       ...p,
       scheme: "partitions",
-      partitions: pianoPartitions(p.piano ?? DEFAULT_GENERATOR.piano),
+      partitions: pianoPartitions(p.piano ?? DEFAULT_GENERATOR.piano, pianoRuns(pitchGen.tuning)),
       anchorLetter: 0,
       anchorPartition: 0,
     };
   }
-  // Landmarks name letters of the diatonic, so a scale of any other size gets none.
   const common = {
-    lighten: hasDiatonicLetters(pitchGen.tuning) ? lettersFromF(lightenMask(p, pitchGen.layout)) : 0,
+    lighten: lightenMask(p, pitchGen.layout, shape.notes),
     lightenPct: Math.round(lightenPercent(p, pitchGen.layout)),
     brightness: Math.round(p.brightness),
   };
@@ -511,7 +635,7 @@ export function colourScheme(generator: GeneratorParams, pitchGen: PitchGenerato
       kind: "partitions",
       colours: p.partitions.map((part) => part.color),
       widths: p.partitions.map((part) => part.width),
-      start: partitionStarts(p)[0],
+      start: partitionStarts(p, shape.notes)[0],
       wrap: null,
     };
   }
@@ -522,7 +646,7 @@ export function colourScheme(generator: GeneratorParams, pitchGen: PitchGenerato
     colours: p.palette,
     widths: [],
     start: p.startAccidental,
-    wrap: period === null ? null : { period, origin: edoWrap(period).origin },
+    wrap: period === null ? null : { period, origin: edoWrap(period, shape).origin },
   };
 }
 
@@ -568,7 +692,7 @@ export function schemeColourAt(s: ColourScheme, geo: XtGeometry, x: number, y: n
 
 /**
  * Colour for one coordinate under a procedural scheme: the colour of the slice
- * of the chain of fifths that the note `pitchGen` puts on that key falls in,
+ * of the chain that the note `pitchGen` puts on that key falls in,
  * lightened if its letter is a landmark, at the generator's brightness.
  */
 export function generateColorAt(
