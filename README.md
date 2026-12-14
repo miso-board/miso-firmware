@@ -209,7 +209,7 @@ interface on the same USB-C port:
 
 | Command | Effect |
 |---------|--------|
-| `i`     | Info line: firmware version, measured scan Hz, stream state, `cmode=proc\|expl` |
+| `i`     | Info line: firmware version, measured scan Hz, stream state, `cmode=proc\|expl`, and which maps are in use: `pmap=q\|xt cmap=j\|xt` |
 | `s` / `x` | Start / stop streaming scan frames |
 | `d<N>`  | Stream every Nth scan (default 2) |
 | `l`     | Toggle the LED velocity feedback (off for clean noise measurements) |
@@ -222,6 +222,8 @@ interface on the same USB-C port:
 | `B!`    | Reboot into the USB DFU bootloader (two bytes, so a stray character can't misfire) |
 | `C` + 93 bytes | Set all LED background colors: 31 × RGB, LED-chain order (a stalled frame aborts after 200 ms) |
 | `O` + 7 bytes | Set the **MIDI output mode** (0.12.0): `u8` mode (0 MPE, 1 mapped) then `int16` a, b, c. Mapped sends each key as note `v = a·x + b·y + c` with no pitch bend, for synths tuned by Scala files; values past 0–127 go out on further channels in banks of 128 (bank 0 on channel 1, +1 on 2, −1 on 3 …). Held in RAM; a board that has not heard from the companion plays MPE |
+| `X` + 42 bytes | Set the **Xentonal pitch map** (0.13.0): any rank-2 tuning, MOS and layout. Layout in [`xtmap.h`](Core/Inc/xtmap.h); see [Xentonal pitch and colour](#xentonal-pitch-and-colour). Validated; replaces a `Q` map until the next `Q` |
+| `Y` + 86 bytes | Set the **Xentonal colour map** (0.13.0): levels or partitions along the generator chain, for any tuning and layout. Layout in [`xtmap.h`](Core/Inc/xtmap.h). Validated, and propagated down the mesh; replaces a `J` map until the next `J` |
 | `Q` + 20 bytes | Set the pitch map with a **concert pitch** (0.10.0): the `P` block below, then `int32` offset in millicents added to every key. Validated before it is installed |
 | `P` + 16 bytes | Set the pitch map (an offset of zero): `int32` fifth in millicents, `int16` m00 m01 m10 m11 (grid → `(w, h)` basis change), `int16` anchor w, h. Little-endian, validated before it is installed |
 | `J` + 43 bytes | Set the **colour generator** (0.11.0): the `G` block below, then `u8` EDO and `int8` window start for **wrapping accidental rows to an EDO** (0 = no wrap; accidental rows only). Validated, and propagated down the mesh |
@@ -963,6 +965,103 @@ mesh-wide version would have to agree a start tick across the tree. And it plays
 at boot only — pushing a new colour map over `C`/`L`/`K` still swaps in place.
 `boot_wave_play()` reads `led_background[]` live, so re-triggering it on a colour
 push is one call if that turns out to be wanted.
+
+## Xentonal pitch and colour
+
+`Q` and `J` describe one kind of scale: the meantone diatonic, with an octave of
+exactly 1200 cents, in `(w, h)` coordinates. 0.13.0 adds a second pair of maps
+that describe any rank-2 tuning: any period, any generator, any MOS depth and any
+layout. They are worked out by [Xentonal](#where-xentonal-comes-from), a small C
+library that both the board and (soon) the companion use, so the two sides run
+the same maths rather than two transcriptions of it.
+
+- **`X` (42 bytes) is the pitch map.** It holds a tuning (exact `steps\edo`, or
+  a generator in cents), a depth, a layout (two key vectors and the steps they
+  play), an anchor (a key and the pitch it plays), and the reference pitch's
+  cents above MIDI note 0. The last of these is where both the concert pitch
+  and the register go.
+- **`Y` (86 bytes) is the colour map.** It holds the same geometry, then either
+  **levels** (rows of chromas, cycling through up to 8 colours) or
+  **partitions** (runs of up to 255 generators each, up to 8 of them). Either
+  can be wrapped to an EDO. It also says which letters to lighten, as a 32-bit
+  mask counted from the reference's letter (F = 0 in the diatonic), and how far.
+
+The byte layouts are documented in [`Core/Inc/xtmap.h`](Core/Inc/xtmap.h), next
+to the code that reads them, in [`Core/Src/xtmap.c`](Core/Src/xtmap.c).
+
+**Whichever of a pair arrived last is in use.** A `Y` replaces the `J` colours
+and a later `J` brings them back, and likewise `X` and `Q`. A board boots on
+the `Q` and `J` defaults, as before, so flashing 0.13.0 changes nothing until
+something sends an `X` or `Y`. `i` reports which is in use: `pmap=q|xt` and
+`cmap=j|xt`. A refused `X` counts toward `preject` and a refused `Y` toward
+`kreject`, as the frames they stand in for would.
+
+**The colour map crosses the mesh as its own message**, `LINK_MSG_COLORGEN_XT`
+(`0x18`), carrying the same seq as a `J` block and handled the same way: beacons,
+repaint on a move, and an `L` left alone until the next push. A board older than
+0.13.0 doesn't know the message and ignores it, so in a mixed grid it keeps the
+colours it had rather than misreading the block. `T` prints a Xentonal block's
+geometry on its `MESH cgen` line (`xt tuning=steps\edo depth= K= V= anchor=`).
+
+Both blocks carry the whole geometry. That is deliberate, and the same choice
+`Q` and `J` made. Only the master sounds notes, so pitch stops there, while
+colour goes to every board. A board must be able to colour itself from the one
+block it receives.
+
+### Floats, to the bit
+
+Xentonal works in `float` (the Cortex-M4 has a single-precision FPU only), and
+both blocks carry their floats as IEEE 754 bits. The companion's TypeScript copy
+of Xentonal rounds every float operation separately. GCC on this chip would
+otherwise fuse `a*b + c` into one `vfma`, which rounds once and can differ in
+the last bit, so `xtmap.c` turns that off with
+`#pragma GCC optimize ("fp-contract=off")`. Being in the source, it doesn't
+depend on the IDE's build settings. Checked on the build: no `vfma` in
+`xtmap.o`, and no software double routines anywhere in the image.
+
+### Where Xentonal comes from
+
+[`Core/Inc/xentonal.h`](Core/Inc/xentonal.h) is Xentonal's single-header build,
+**copied in** rather than referenced, so this repository builds on its own
+wherever it is cloned. [`Core/Inc/xentonal.version`](Core/Inc/xentonal.version)
+records the Xentonal commit it came from. To update it, from a Xentonal checkout:
+
+    tools/sync-xentonal.sh /path/to/xentonal
+
+and commit both files together. Don't edit `xentonal.h` here.
+
+`xtmap.c` is the only file that compiles Xentonal's implementation. It adds
+about 5.8 KB of flash and 0.6 KB of RAM. CubeIDE picks up a new source file
+when it regenerates `Debug/`. A `Debug/` folder generated before 0.13.0 needs
+`xtmap.c` added to `Debug/Core/Src/subdir.mk` and `Debug/objects.list`, or
+**Project → Clean** in the IDE.
+
+### Host test
+
+[`tools/test_xtmap.c`](tools/test_xtmap.c) compiles `xtmap.c` on the host:
+
+    cc -std=gnu11 -O1 -ffp-contract=off -Wall -Wextra -I Core/Inc \
+       -o /tmp/test_xtmap tools/test_xtmap.c Core/Src/xtmap.c -lm && /tmp/test_xtmap
+
+Its main check is old against new. Any `Q` or `J` map can be restated as an `X`
+or `Y` block, and the two must agree on every key of an 81 × 81 grid:
+- **Pitch** within 0.01 cents. The MIDI note is identical, and the bend is
+  within one count, which is the old map's own rounding of the fifth to
+  millicents.
+- **Colour** byte for byte.
+
+It covers four tunings (12-, 19- and 31-EDO, and ¼-comma in cents), five old
+layouts including Wicki-Hayden and a sublattice, three sets of key vectors, and
+nine colour schemes: rows, lightened letters, EDO wraps, the piano scheme, and
+partitions. It also checks a non-octave tuning, each origin rule on a half-step
+layout where they differ, lightening keys between letters, and twenty-one
+blocks that must be refused. All 1.2 million checks pass, and the test catches
+each of fourteen deliberate bugs planted in `xtmap.c`.
+
+The old maps are restated in the test from `main.c`. Unlike the companion's
+cross-checks, it doesn't extract them, so a change to `pitch_for_xy` or
+`colorgen_for_xy` won't show here. Those still have
+[their own checks](#cross-checks).
 
 ## Companion app
 

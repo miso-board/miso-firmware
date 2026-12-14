@@ -56,6 +56,7 @@ typedef enum {
 #define LINK_MSG_KEYSTATE   0x15
 #define LINK_MSG_COLOR      0x16
 #define LINK_MSG_COLORGEN   0x17
+#define LINK_MSG_COLORGEN_XT 0x18  /* since 0.13.0; older boards ignore it */
 
 /* Large enough for a whole colour frame in one message (4 bytes of target
  * coordinate + 93 of RGB = 97), so the mesh layer needs no fragmentation.

@@ -43,6 +43,7 @@
 #define CGEN_LEN        (1 + MESH_CGEN_BYTES)   /* seq8 | params[43] */
 #define CGEN_LEN_G      (1 + MESH_CGEN_G)       /* seq8 | params[41], from a 0.10.0 parent */
 #define CGEN_LEN_LEGACY (1 + MESH_CGEN_LEGACY)  /* seq8 | params[40], from a parent before 0.10.0 */
+#define CGEN_LEN_XT     (1 + MESH_CGEN_XT)      /* seq8 | params[86], as LINK_MSG_COLORGEN_XT */
 
 /* --- Geometry -------------------------------------------------------------- */
 
@@ -106,13 +107,15 @@ static board_t  boards[MESH_MAX_BOARDS];
  *
  * cgen_seq is only meaningful alongside cgen_have: a board with no set holds no
  * seq, so a beacon carrying seq 0 is still new to it. */
-static uint8_t  cgen_params[MESH_CGEN_BYTES];
+static uint8_t  cgen_params[MESH_CGEN_MAX];
+static uint8_t  cgen_kind;          /* MESH_CGEN_KIND_*: which block cgen_params holds */
 static uint8_t  cgen_seq;
 static uint8_t  cgen_have;
 static int16_t  cgen_ox, cgen_oy;   /* the offset we last painted at */
 static uint8_t  cgen_painted;
 
 static void cgen_apply(void);            /* defined below; on_announce uses both */
+static uint8_t cgen_len(uint8_t kind) { return kind == MESH_CGEN_KIND_XT ? MESH_CGEN_XT : MESH_CGEN_BYTES; }
 static void cgen_send_port(link_port_t p);
 
 static uint32_t t_announce, t_state, t_cgen, now_tick;
@@ -235,7 +238,7 @@ static void become_master(void)
    * same default compiled in, which stops being true the moment two firmware
    * versions are mixed in one grid. */
   if (!cgen_have) {
-    Miso_PackColorGen(cgen_params);
+    cgen_kind = Miso_PackColorGen(cgen_params);
     cgen_seq = 1;
     cgen_have = 1;
     cgen_ox = 0;
@@ -419,7 +422,7 @@ static void on_color(link_port_t p, const uint8_t *d, uint8_t len)
  * are painted and skipping the repaint on a later move. */
 static void cgen_apply(void)
 {
-  if (!Miso_ApplyColorGen(cgen_params)) return;
+  if (!Miso_ApplyColorGen(cgen_kind, cgen_params)) return;
   cgen_ox = my_ox;
   cgen_oy = my_oy;
   cgen_painted = 1;
@@ -429,15 +432,17 @@ static void cgen_send_port(link_port_t p)
 {
   if (!cgen_have || link_state(p) != LINK_UP) return;
 
-  uint8_t d[CGEN_LEN];
+  uint8_t d[1 + MESH_CGEN_MAX];
+  uint8_t n = cgen_len(cgen_kind);
   d[0] = cgen_seq;
-  memcpy(d + 1, cgen_params, MESH_CGEN_BYTES);
-  link_send(p, LINK_MSG_COLORGEN, d, sizeof(d));
+  memcpy(d + 1, cgen_params, n);
+  link_send(p, cgen_kind == MESH_CGEN_KIND_XT ? LINK_MSG_COLORGEN_XT : LINK_MSG_COLORGEN,
+            d, (uint8_t)(1 + n));
 }
 
-/* Beacon the held generator to every child. Costs 47 bytes on the wire per port
- * -- ~1 ms of a 460800 link once a second -- which is why it can simply repeat
- * instead of carrying an ack. */
+/* Beacon the held generator to every child. Costs 49 bytes on the wire per port
+ * (92 for a Xentonal block) -- ~1-2 ms of a 460800 link once a second -- which
+ * is why it can simply repeat instead of carrying an ack. */
 static void cgen_send_children(void)
 {
   for (link_port_t q = 0; q < LINK_PORT_COUNT; q++) {
@@ -445,6 +450,8 @@ static void cgen_send_children(void)
     cgen_send_port(q);
   }
 }
+
+static void cgen_receive(link_port_t p, uint8_t seq, uint8_t kind, const uint8_t *params);
 
 static void on_colorgen(link_port_t p, const uint8_t *d, uint8_t len)
 {
@@ -458,6 +465,18 @@ static void on_colorgen(link_port_t p, const uint8_t *d, uint8_t len)
   if (len < CGEN_LEN_G)    Miso_UpgradeColorGen(d + 1, MESH_CGEN_LEGACY, params);
   else if (len < CGEN_LEN) Miso_UpgradeColorGen(d + 1, MESH_CGEN_G, params);
   else                     memcpy(params, d + 1, MESH_CGEN_BYTES);
+  cgen_receive(p, d[0], MESH_CGEN_KIND_J, params);
+}
+
+static void on_colorgen_xt(link_port_t p, const uint8_t *d, uint8_t len)
+{
+  if (len < CGEN_LEN_XT) return;
+  cgen_receive(p, d[0], MESH_CGEN_KIND_XT, d + 1);
+}
+
+/* A generator from a neighbour, of either kind. */
+static void cgen_receive(link_port_t p, uint8_t seq, uint8_t kind, const uint8_t *params)
+{
   /* Colours flow down only. Taking this from anywhere else would let a cycle in
    * the grid hand us a set that is on its way somewhere, or loop one back. */
   if (p != parent_port) return;
@@ -475,12 +494,13 @@ static void on_colorgen(link_port_t p, const uint8_t *d, uint8_t len)
    *
    * Neither -> the periodic beacon, which must NOT repaint: that is what leaves
    * an 'L' applied since the last push alone. */
-  uint8_t seq = d[0];
-  if (cgen_have && seq == cgen_seq &&
-      memcmp(cgen_params, params, MESH_CGEN_BYTES) == 0) {
+  uint8_t n = cgen_len(kind);
+  if (cgen_have && seq == cgen_seq && kind == cgen_kind &&
+      memcmp(cgen_params, params, n) == 0) {
     return;
   }
-  memcpy(cgen_params, params, MESH_CGEN_BYTES);
+  memcpy(cgen_params, params, n);
+  cgen_kind = kind;
   cgen_seq  = seq;
   cgen_have = 1;
   cgen_apply();
@@ -498,6 +518,7 @@ static void mesh_rx(link_port_t p, uint8_t type, const uint8_t *payload, uint8_t
   case LINK_MSG_KEYSTATE: on_keystate(p, payload, len); break;
   case LINK_MSG_COLOR:    on_color(p, payload, len);    break;
   case LINK_MSG_COLORGEN: on_colorgen(p, payload, len); break;
+  case LINK_MSG_COLORGEN_XT: on_colorgen_xt(p, payload, len); break;
   default: break;
   }
 }
@@ -610,9 +631,10 @@ void mesh_set_colors(int16_t x, int16_t y, const uint8_t *rgb)
   }
 }
 
-void mesh_set_colorgen(const uint8_t *params)
+void mesh_set_colorgen(uint8_t kind, const uint8_t *params)
 {
-  memcpy(cgen_params, params, MESH_CGEN_BYTES);
+  memcpy(cgen_params, params, cgen_len(kind));
+  cgen_kind = kind;
   /* Bump unconditionally, even for an identical set: the seq is what tells a
    * child that something was pushed, and a board hand-painted since needs to be
    * brought back onto the generator by a re-push of the same parameters. */
@@ -746,7 +768,21 @@ void mesh_dump(void)
 
   /* Before the stat line, which the companion uses as the commit point for a
    * topology snapshot. */
-  if (cgen_have) {
+  if (cgen_have && cgen_kind == MESH_CGEN_KIND_XT) {
+    /* Geometry only: the tuning and layout are what go wrong in practice.
+     * Offsets are xtmap.h's. */
+    snprintf(line, sizeof(line),
+             "MESH cgen seq=%u xt tuning=%u\\%u depth=%u K=%d,%d,%d,%d V=%d,%d,%d,%d anchor=%d,%d:%d,%d scheme=%u n=%u\r\n",
+             cgen_seq, (unsigned)get16(cgen_params + 2), (unsigned)get16(cgen_params),
+             cgen_params[12],
+             get16(cgen_params + 14), get16(cgen_params + 16),
+             get16(cgen_params + 18), get16(cgen_params + 20),
+             get16(cgen_params + 22), get16(cgen_params + 24),
+             get16(cgen_params + 26), get16(cgen_params + 28),
+             get16(cgen_params + 30), get16(cgen_params + 32),
+             get16(cgen_params + 34), get16(cgen_params + 36),
+             cgen_params[38], cgen_params[40]);
+  } else if (cgen_have) {
     snprintf(line, sizeof(line),
              "MESH cgen seq=%u M=%d,%d,%d,%d anchor=%d,%d %s=%d n=%u lighten=%02X@%u bright=%u wrap=%u@%d\r\n",
              cgen_seq,

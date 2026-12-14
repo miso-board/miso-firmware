@@ -29,6 +29,7 @@
 #include "usbd_composite.h"
 #include "link.h"
 #include "mesh.h"
+#include "xtmap.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -67,7 +68,7 @@ _Static_assert(NUM_SENSORS == MESH_SENSORS,
 #define STREAM_MAGIC1       0x5A
 #define FRAME_TYPE_SCAN     0x01
 #define STREAM_DECIM_DEFAULT 2u    // stream every Nth scan
-#define FW_VERSION          "miso 0.12.0"
+#define FW_VERSION          "miso 0.13.0"
 #define GLOW_TARGET         200u   // max channel a held key's color is lifted toward at vel 127
 #define COLOR_RX_TIMEOUT_MS 200u   // abort a half-received 'C' color frame after this
 
@@ -182,6 +183,18 @@ _Static_assert(16 + COLORGEN_PART_MAX * 3 + COLORGEN_PART_MAX == COLORGEN_LEGACY
 #define COLORGEN_LETTERS_MASK 0x7F
 #define COLORGEN_CDE_PCT      35   // how far toward white the legacy tint went
 #define COLORGEN_WAIT_MS      1200 // boot: longest a child waits for colours before rippling
+_Static_assert(XTMAP_COLOUR_LEN == MESH_CGEN_XT,
+               "mesh.h's MESH_CGEN_XT must match XTMAP_COLOUR_LEN");
+
+// --- Xentonal pitch and colour -----------------------------------------------
+// 0.13.0 added a second pair of maps, for scales beyond the meantone diatonic:
+// 'X' + 42 bytes sets the pitch map and 'Y' + 86 bytes the colour map, each
+// for any rank-2 tuning, MOS and layout. Xentonal does the maths (xtmap.c; the
+// block layouts are in xtmap.h). 'Q' and 'J' still work, and whichever of a
+// pair arrived last is the one in use. A board boots on the 'Q' and 'J'
+// defaults until told otherwise. The Xentonal colours travel down the mesh as
+// LINK_MSG_COLORGEN_XT, which boards older than 0.13.0 ignore.
+enum { MAP_MEANTONE = 0, MAP_XENTONAL };
 
 // Velocity engine. Positions are normalized per key: 0 = rest, 1 = calibrated
 // full press. Thresholds chosen against measured spans of 510-700 counts with
@@ -755,6 +768,15 @@ static volatile uint8_t  kq_active = 0;
 static volatile uint8_t  kq_want = COLORGEN_MSG_LEN;   // bytes this frame carries: 'K' 40, 'G' 41, 'J' 43
 static volatile uint8_t  kq_ready = 0;
 static volatile uint32_t kq_rejected = 0; // failed validation; surfaced by 'i'
+
+// The Xentonal blocks, single-buffered like 'Q' and 'J'. A refused block
+// counts toward preject or kreject, as the frame it stands in for would.
+static volatile uint8_t  xq_buf[XTMAP_PITCH_LEN];
+static volatile uint8_t  xq_fill = 0, xq_active = 0, xq_ready = 0;
+static volatile uint8_t  yq_buf[XTMAP_COLOUR_LEN];
+static volatile uint8_t  yq_fill = 0, yq_active = 0, yq_ready = 0;
+static uint8_t pitch_map  = MAP_MEANTONE;   // which pitch map is in use
+static uint8_t colour_map = MAP_MEANTONE;   // which colour map is in use
 static volatile uint32_t last_rx_tick = 0;
 
 // Binary scan frame: A5 5A 01 | u32 t_us | 31 x u16 raw | u8 checksum(payload)
@@ -1036,6 +1058,17 @@ static uint8_t pitch_params_apply(const uint8_t *m)
   return 1;
 }
 
+// The note and bend for a key, from whichever pitch map is in use: 'Q' above,
+// or Xentonal's 'X'. Kept apart from pitch_for_xy so that function stays as it
+// is, since companion/scripts/check-firmware-pitch.py compiles it on its own.
+static uint8_t key_pitch(int32_t x, int32_t y, uint8_t *note_out, uint16_t *bend_out)
+{
+  if (pitch_map == MAP_XENTONAL) {
+    return xtmap_pitch_midi(x, y, MPE_BEND_CENTS, note_out, bend_out);
+  }
+  return pitch_for_xy(x, y, note_out, bend_out);
+}
+
 // ============================ Procedural colour ==============================
 // The same idea as the pitch map above, and the same shape on the wire: a small
 // block of parameters, evaluated at an ABSOLUTE grid coordinate, so one push
@@ -1166,8 +1199,10 @@ static void colorgen_render(void)
 {
   int16_t ox = mesh_offset_x(), oy = mesh_offset_y();
   for (uint8_t s = 0; s < NUM_SENSORS; s++) {
-    colorgen_for_xy(sensor_grid[s][0] + ox, sensor_grid[s][1] + oy,
-                    led_background[led_for_sensor[s]]);
+    int32_t x = sensor_grid[s][0] + ox, y = sensor_grid[s][1] + oy;
+    uint8_t *rgb = led_background[led_for_sensor[s]];
+    if (colour_map == MAP_XENTONAL) xtmap_colour_for_xy(x, y, rgb);
+    else colorgen_for_xy(x, y, rgb);
   }
 }
 
@@ -1441,7 +1476,7 @@ static void midi_note_on(int16_t x, int16_t y, uint8_t vel)
   if (output_params.mode == OUTPUT_MODE_MAPPED) { mapped_note_on(x, y, vel); return; }
   uint8_t note;
   uint16_t bend;
-  if (!pitch_for_xy(x, y, &note, &bend)) { n_nopitch++; return; }
+  if (!key_pitch(x, y, &note, &bend)) { n_nopitch++; return; }
   uint32_t id = key_id(x, y);
 
   /* A key we already believe is sounding. This used to `return`, which made any
@@ -1561,17 +1596,28 @@ void Miso_ApplyColors(const uint8_t *rgb)
   color_mode = COLOR_MODE_EXPLICIT;
 }
 
-uint8_t Miso_ApplyColorGen(const uint8_t *p)
+uint8_t Miso_ApplyColorGen(uint8_t kind, const uint8_t *p)
 {
-  if (!colorgen_params_apply(p)) return 0;
+  if (kind == MESH_CGEN_KIND_XT) {
+    if (!xtmap_colour_apply(p)) return 0;
+    colour_map = MAP_XENTONAL;
+  } else {
+    if (!colorgen_params_apply(p)) return 0;
+    colour_map = MAP_MEANTONE;
+  }
   color_mode = COLOR_MODE_PROCEDURAL;
   colorgen_render();
   return 1;
 }
 
-void Miso_PackColorGen(uint8_t *p)
+uint8_t Miso_PackColorGen(uint8_t *p)
 {
+  if (colour_map == MAP_XENTONAL) {
+    xtmap_colour_pack(p);
+    return MESH_CGEN_KIND_XT;
+  }
   colorgen_params_pack(p);
+  return MESH_CGEN_KIND_J;
 }
 
 void Miso_UpgradeColorGen(const uint8_t *old, uint8_t len, uint8_t *p)
@@ -1724,6 +1770,22 @@ void Miso_CDC_OnRx(uint8_t *buf, uint32_t len)
       }
       continue;
     }
+    if (xq_active) {
+      xq_buf[xq_fill++] = c;
+      if (xq_fill >= XTMAP_PITCH_LEN) {
+        xq_active = 0;
+        xq_ready = 1;
+      }
+      continue;
+    }
+    if (yq_active) {
+      yq_buf[yq_fill++] = c;
+      if (yq_fill >= XTMAP_COLOUR_LEN) {
+        yq_active = 0;
+        yq_ready = 1;
+      }
+      continue;
+    }
     // 'B' then '!' enters DFU. Two bytes rather than one so a stray character
     // on the port can never reboot the board out from under the host.
     if (dfu_armed) {
@@ -1772,6 +1834,8 @@ void Miso_CDC_OnRx(uint8_t *buf, uint32_t len)
       case 'K': kq_want = COLORGEN_LEGACY_LEN; kq_active = 1; kq_fill = 0; break;
       case 'G': kq_want = COLORGEN_G_LEN;      kq_active = 1; kq_fill = 0; break;
       case 'J': kq_want = COLORGEN_MSG_LEN;    kq_active = 1; kq_fill = 0; break;
+      case 'X': xq_active = 1; xq_fill = 0; break;
+      case 'Y': yq_active = 1; yq_fill = 0; break;
       case 'T': topo_req = 1; break;
       case 'p': collecting_thr = 1; thr_val = 0; break;
       case 'n': scan_enabled ^= 1; break;
@@ -1965,7 +2029,7 @@ int main(void)
                "float=%u idleedges=%lu "
                "fifth=%ld M=%d,%d,%d,%d anchor=%d,%d offset=%ld preject=%lu "
                "cmode=%s cseq=%u kreject=%lu "
-               "mdrop=%lu retrig=%lu nopitch=%lu omode=%s oreject=%lu\r\n",
+               "mdrop=%lu retrig=%lu nopitch=%lu omode=%s oreject=%lu pmap=%s cmap=%s\r\n",
                FW_VERSION, (unsigned long)scan_hz, (unsigned long)stream_decim,
                stream_on, led_viz_on,
                link_state_char(LINK_PORT_TOP), link_state_char(LINK_PORT_BOTTOM),
@@ -1984,7 +2048,9 @@ int main(void)
                (unsigned long)n_mdrop, (unsigned long)n_retrigger,
                (unsigned long)n_nopitch,
                (output_params.mode == OUTPUT_MODE_MAPPED) ? "mapped" : "mpe",
-               (unsigned long)oq_rejected);
+               (unsigned long)oq_rejected,
+               (pitch_map == MAP_XENTONAL) ? "xt" : "q",
+               (colour_map == MAP_XENTONAL) ? "xt" : "j");
       cdc_send_text(line);
     }
 
@@ -2039,7 +2105,24 @@ int main(void)
     }
     if (pq_ready) {
       pq_ready = 0;
-      if (!pitch_params_apply((const uint8_t *)pq_buf)) pq_rejected++;
+      if (pitch_params_apply((const uint8_t *)pq_buf)) pitch_map = MAP_MEANTONE;
+      else pq_rejected++;
+    }
+    if (xq_ready) {
+      xq_ready = 0;
+      if (xtmap_pitch_apply((const uint8_t *)xq_buf)) pitch_map = MAP_XENTONAL;
+      else pq_rejected++;
+    }
+    if (yq_ready) {
+      yq_ready = 0;
+      if (xtmap_colour_apply((const uint8_t *)yq_buf)) {
+        colour_map = MAP_XENTONAL;
+        color_mode = COLOR_MODE_PROCEDURAL;
+        colorgen_render();
+        mesh_set_colorgen(MESH_CGEN_KIND_XT, (const uint8_t *)yq_buf);
+      } else {
+        kq_rejected++;
+      }
     }
     if (oq_ready) {
       oq_ready = 0;
@@ -2066,11 +2149,12 @@ int main(void)
         colorgen_upgrade(old, kq_want, (uint8_t *)kq_buf);
       }
       if (colorgen_params_apply((const uint8_t *)kq_buf)) {
+        colour_map = MAP_MEANTONE;
         color_mode = COLOR_MODE_PROCEDURAL;
         colorgen_render();
         // Hand the accepted parameters to the mesh, which bumps the sequence
         // number and beacons them down the tree so every board repaints itself.
-        mesh_set_colorgen((const uint8_t *)kq_buf);
+        mesh_set_colorgen(MESH_CGEN_KIND_J, (const uint8_t *)kq_buf);
       } else {
         kq_rejected++;
       }

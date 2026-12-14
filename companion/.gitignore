@@ -1,2 +1,5 @@
 node_modules/
 dist/
+
+# Personal preset backups (local app data, not for the public repo)
+old-presets.json
