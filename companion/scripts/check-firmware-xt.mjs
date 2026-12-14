@@ -177,7 +177,14 @@ const TUNINGS = [
   { period: OCTAVE, generator: { kind: "cents", cents: 234.5 }, depth: 6 },   // slendric
   { period: OCTAVE, generator: { kind: "edo", steps: 11, edo: 41 }, depth: 5 },
 ];
-const LAYOUTS = ["bosanquet", "wicki-hayden", "harmonic-table"];
+const LAYOUTS = [
+  { layout: "bosanquet" }, { layout: "wicki-hayden" }, { layout: "harmonic-table" },
+  // Custom: a period and a generator; two that reach every pitch the long way
+  // round; and a pair that reaches only every other pitch.
+  { layout: "custom", customLayout: { east: { p: 1, g: 0 }, upRight: { p: 0, g: 1 } } },
+  { layout: "custom", customLayout: { east: { p: 2, g: -3 }, upRight: { p: -1, g: 2 } } },
+  { layout: "custom", customLayout: { east: { p: -1, g: 3 }, upRight: { p: 1, g: -1 } } },
+];
 const PLACEMENTS = [
   { anchorNote: "D4", anchorKey: [3, 3], referenceNote: "C4", referenceHz: 440 * 2 ** (-9 / 12), bendSemitones: 48 },
   { anchorNote: "F#3", anchorKey: [0, 0], referenceNote: "A4", referenceHz: 442, bendSemitones: 48 },
@@ -204,9 +211,9 @@ const PITCH_R = 12, COLOUR_R = 8;
 const pitchCases = [], colourCases = [];
 for (const tuning of TUNINGS) for (const layout of LAYOUTS) for (let rotation = 0; rotation < 6; rotation++) {
   for (const [pi, place] of PLACEMENTS.entries()) {
-    const g = { ...DEFAULT_PITCH_GENERATOR, ...place, layout, rotation, tuning };
+    const g = { ...DEFAULT_PITCH_GENERATOR, ...place, ...layout, rotation, tuning };
     const f = pitchFrame({ generator: g });
-    ok(f !== null, `${JSON.stringify(tuning)} ${layout} r${rotation}: the app builds an X frame`);
+    ok(f !== null, `${JSON.stringify(tuning)} ${JSON.stringify(layout)} r${rotation}: the app builds an X frame`);
     if (f) pitchCases.push({ g, frame: f });
     // Colour depends on the placement only through the geometry, so one is enough.
     if (pi === 0 || (pi === 1 && rotation === 0)) {
@@ -215,7 +222,7 @@ for (const tuning of TUNINGS) for (const layout of LAYOUTS) for (let rotation = 
         if (cf === null) {
           // Only a wrap can make a scheme too big for one frame.
           ok(cg.wrapEdo && wrapEdoOf(tuning) !== null,
-             `${JSON.stringify(tuning)} ${layout} ${cg.scheme}: the app builds a Y frame`);
+             `${JSON.stringify(tuning)} ${JSON.stringify(layout)} ${cg.scheme}: the app builds a Y frame`);
           continue;
         }
         colourCases.push({ g, cg, frame: cf });

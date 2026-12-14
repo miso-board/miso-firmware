@@ -24,72 +24,234 @@
 //    tuning, heard through any of its MOS scales. Meantone is a fifth on an
 //    octave at depth 4, and an EDO is just one way to give the generator.
 
-import { Pitch, Interval, Map2D, MapVec, SPN, WICKI_FROM } from "meantonal";
+import { Pitch, Interval, Map2D, MapVec, SPN } from "meantonal";
 import {
   Tuning as XtTuning, Mos, Layout as XtLayout, Pitch as XtPitch, Interval as XtInterval, MAX_DEPTH,
   type Map2D as XtMap2D, type Key as XtKey,
 } from "./xentonal/index.ts";
 
-export type LayoutId = "bosanquet" | "wicki-hayden" | "harmonic-table";
+export type LayoutId = "bosanquet" | "wicki-hayden" | "harmonic-table" | "custom";
+
+/** An interval as Xentonal writes it: p periods plus g generators. */
+export interface PG {
+  p: number;
+  g: number;
+}
+
+/**
+ * A layout given by hand: the interval one key east plays, and the interval
+ * one key up-right plays, before any rotation. Either may be any interval of
+ * periods and generators, so long as the two are not on one line of pitches.
+ */
+export interface CustomLayout {
+  east: PG;
+  upRight: PG;
+}
 
 export interface Layout {
   id: LayoutId;
   name: string;
-  /** Board grid coordinates -> meantonal (w, h) pitch coordinates. */
-  matrix: Map2D;
-  /** Added after mapping, placing the layout at an absolute pitch. */
-  anchor: { w: number; h: number };
 }
 
-/** Board axes are already meantonal's axes, so Bosanquet needs no basis change. */
-const IDENTITY = new Map2D(1, 0, 0, 1);
-
+/**
+ * The layouts. Bosanquet and Wicki-Hayden are worked out from the scale's own
+ * steps (see `layoutKeys`), so they follow the tuning and depth: a 5L 2s puts
+ * its whole tones east and a 7L 5s its larger semitones. The Harmonic Table is
+ * a fixed pattern of thirds and fifths, offered only where those are what
+ * they say (`harmonicTableAvailable`). Custom is two intervals of your own.
+ */
 export const LAYOUTS: Record<LayoutId, Layout> = {
-  bosanquet: {
-    id: "bosanquet",
-    name: "Bosanquet",
-    matrix: IDENTITY,
-    // Puts D4 on the centre key (3,3) and reproduces the board's boot pattern.
-    // This is the firmware default (TUNE_W0/TUNE_H0 in Core/Src/main.c).
-    anchor: { w: 23, h: 7 },
-  },
-  "wicki-hayden": {
-    id: "wicki-hayden",
-    name: "Wicki-Hayden",
-    // meantonal's Wicki basis composed with a vertical flip of the board.
-    //
-    // WICKI_FROM alone puts fifths on the down-right diagonal, mirroring the
-    // standard layout: a semitone then lands a major 7th out (verified on the
-    // hardware). Flipping restores the convention — whole tone to the right,
-    // fifth up-right, fourth up-left.
-    //
-    // In a skewed axial basis a vertical flip is (x, y) -> (x + y, -y), NOT
-    // (x, -y): plain negation would break hex adjacency, turning one diagonal
-    // into a major 6th. Composed this is w = x - 2y, h = -y — i.e. the matrix
-    // fields read (1, -2, 0, -1): signed, as everything in the `X` frame is.
-    matrix: WICKI_FROM.compose(new Map2D(1, 1, 0, -1)),
-    anchor: { w: 29, h: 13 }, // also D4 on the centre key
-  },
-  "harmonic-table": {
-    id: "harmonic-table",
-    name: "Harmonic Table",
-    // Wicki-Hayden with its whole-tone axis exchanged for a major third (2, 0),
-    // the fifth staying up-right at (3, 1). The third hex direction is then
-    // their difference, a minor third (1, 1), so every upward triangle of keys
-    // is a major triad and every downward one a minor triad.
-    //
-    // In grid terms +x -> (2, 0) and up-right (1, -1) -> (3, 1), which leaves
-    // +y -> (-1, -1): w = 2x - y, h = -y, the matrix (2, -1, 0, -1).
-    //
-    // Its determinant is -2, not ±1, so the keys reach only every other point
-    // of (w, h) space. That is the layout, not a bug: thirds and fifths cannot
-    // build a whole tone or an octave without tempering. In 12-TET the missing
-    // half is enharmonic with the half that is there, so every pitch class
-    // still appears; in other tunings it does not.
-    matrix: new Map2D(2, -1, 0, -1),
-    anchor: { w: 23, h: 13 }, // also D4 on the centre key
-  },
+  bosanquet: { id: "bosanquet", name: "Bosanquet" },
+  "wicki-hayden": { id: "wicki-hayden", name: "Wicki-Hayden" },
+  "harmonic-table": { id: "harmonic-table", name: "Harmonic Table" },
+  custom: { id: "custom", name: "Custom" },
 };
+
+/**
+ * Grid directions. +x is east and (1, −1) up-right; (0, −1) is up-left and
+ * (0, 1) down-right, so the three directions through a hexagon's edges are
+ * (1, 0), (0, 1) and (1, −1).
+ */
+const EAST: XtKey = { x: 1, y: 0 };
+const DOWN_RIGHT: XtKey = { x: 0, y: 1 };
+const UP_RIGHT: XtKey = { x: 1, y: -1 };
+
+/**
+ * The Harmonic Table in periods and generators, as on a meantone octave: a
+ * major third east (four fifths less two octaves) and a fifth up-right, so the
+ * third direction is their difference, a minor third, and every upward
+ * triangle of keys is a major triad and every downward one minor.
+ */
+const HARMONIC_TABLE: CustomLayout = { east: { p: -2, g: 4 }, upRight: { p: 0, g: 1 } };
+
+/**
+ * A custom layout before one is set: Wicki-Hayden's in meantone, a whole tone
+ * (two fifths less an octave) east and a fifth up-right.
+ */
+export const DEFAULT_CUSTOM_LAYOUT: CustomLayout = { east: { p: -1, g: 2 }, upRight: { p: 0, g: 1 } };
+
+/** The largest |p| or |g| a custom interval may have: the board's own bound on key and step vectors keeps it sane. */
+export const CUSTOM_LIMIT = 64;
+
+/**
+ * Whether the Harmonic Table is offered: its thirds and fifths are major thirds
+ * and fifths only on an octave, with a generator from 4\7 up to (not
+ * including) 3\5 — the meantone range, where four fifths less two octaves is a
+ * third.
+ */
+export function harmonicTableAvailable(t: Tuning): boolean {
+  if (tuningError(t) !== null || !isOctave(t.period)) return false;
+  const f = fifthCents(t);
+  return f >= FIFTH_MIN && f < FIFTH_MAX;
+}
+
+/** A pitch generator's custom intervals, or the default ones. */
+export function customLayoutOf(g: Pick<PitchGenerator, "customLayout">): CustomLayout {
+  return g.customLayout ?? DEFAULT_CUSTOM_LAYOUT;
+}
+
+/** Why a custom layout can't be used, or null if it can. */
+export function customLayoutError(c: CustomLayout): string | null {
+  const all = [c.east.p, c.east.g, c.upRight.p, c.upRight.g];
+  if (!all.every((v) => Number.isInteger(v) && Math.abs(v) <= CUSTOM_LIMIT)) {
+    return `Each interval is a whole number of periods and generators, from −${CUSTOM_LIMIT} to ${CUSTOM_LIMIT}.`;
+  }
+  if (c.east.p * c.upRight.g - c.east.g * c.upRight.p === 0) {
+    return "The two intervals lie on one line of pitches, so the keys would play only that line. Pick two that are independent.";
+  }
+  return null;
+}
+
+/**
+ * Wicki-Hayden's other key: the less common step goes on (k, −1), with k the
+ * whole number nearest ½ − more/less, which keeps the step's neighbours
+ * close in pitch to it. Where that is a tie (only when the less common step
+ * comes once a period) k = −more, which puts the period up-left.
+ */
+export function wickiOffset(more: number, less: number): number {
+  if (less === 0) return 0; // depth 0: one step only, and nothing to balance
+  if (less === 1) return -more;
+  return Math.round(0.5 - more / less);
+}
+
+/**
+ * The two keys a layout pins and what each plays, in the scale's own steps,
+ * before rotation. Null for an unusable custom layout, or one that can't be
+ * put in this scale's steps.
+ */
+function layoutKeys(
+  g: Pick<PitchGenerator, "layout" | "customLayout">,
+  mos: Mos,
+): { keys: [XtKey, XtKey]; steps: [{ x: number; y: number }, { x: number; y: number }] } | null {
+  const c = mos.m.m10, d = mos.m.m11; // how many of step x, and of step y, in a period
+  // The more common step; the larger where there are as many of each.
+  const xMore = c > d || (c === d && mos.sigma >= 0);
+  const more = xMore ? { x: 1, y: 0 } : { x: 0, y: 1 };
+  const less = xMore ? { x: 0, y: 1 } : { x: 1, y: 0 };
+  const [nMore, nLess] = xMore ? [c, d] : [d, c];
+  switch (g.layout) {
+    case "bosanquet":
+      return { keys: [EAST, DOWN_RIGHT], steps: [more, less] };
+    case "wicki-hayden":
+      return { keys: [EAST, { x: wickiOffset(nMore, nLess), y: -1 }], steps: [more, less] };
+    case "harmonic-table":
+    case "custom": {
+      const v = g.layout === "custom" ? customLayoutOf(g) : HARMONIC_TABLE;
+      if (customLayoutError(v) !== null) return null;
+      const s1 = mos.toSteps(new XtInterval(v.east.p, v.east.g));
+      const s2 = mos.toSteps(new XtInterval(v.upRight.p, v.upRight.g));
+      return s1 && s2 ? { keys: [EAST, UP_RIGHT], steps: [s1, s2] } : null;
+    }
+  }
+}
+
+/**
+ * The interval one step across the keys makes, in words, in whatever scale the
+ * tuning has. A seven-note scale of the octave gets meantonal's names ("whole
+ * tone", "perfect fifth down"); any other, the steps of its own scale ("2L 1s",
+ * "1 step" where they are all one size, "period"), and the width in cents.
+ */
+export function stepName(g: PitchGenerator, dx: number, dy: number): string {
+  if (hasDiatonicLetters(g.tuning)) return stepIntervalName(layoutMatrix(g), dx, dy);
+  const geo = xtGeometry({ ...g, anchorNote: "F4", anchorKey: [0, 0] });
+  const u = geo?.layout.pitch({ x: dx, y: dy });
+  if (!geo || !u) return "—";
+  let i = new XtInterval(u.p, u.g);
+  let cents = i.cents(geo.tuning);
+  const down = cents < 0;
+  if (down) {
+    i = new XtInterval(-u.p + 0, -u.g + 0);
+    cents = -cents;
+  }
+  const s = geo.mos.toSteps(i);
+  const width = `${cents.toFixed(1)}¢`;
+  if (s === null) return width;
+  let words: string;
+  if (i.p === 1 && i.g === 0) words = "period";
+  else if (geo.mos.sigma === 0) words = `${s.x + s.y} step${s.x + s.y === 1 ? "" : "s"}`;
+  else {
+    const [large, small] = geo.mos.sigma > 0 ? [s.x, s.y] : [s.y, s.x];
+    const terms = [[large, "L"], [small, "s"]].filter(([n]) => n !== 0) as [number, string][];
+    words = terms.length === 0 ? "unison"
+      : terms.map(([n, u], j) => (j === 0 ? `${n < 0 ? "−" : ""}${Math.abs(n)}${u}` : `${n < 0 ? "−" : "+"} ${Math.abs(n)}${u}`)).join(" ");
+  }
+  return `${words}${down ? " down" : ""} · ${width}`;
+}
+
+// --- Rotation ---------------------------------------------------------------
+
+/**
+ * One sixth of a turn clockwise, as it acts on a grid direction: east (1, 0)
+ * goes to (0, 1), which on screen is the next edge round clockwise.
+ */
+export function rotateStep(dx: number, dy: number, turns = 1): [number, number] {
+  let x = dx, y = dy;
+  for (let i = ((turns % 6) + 6) % 6; i > 0; i--) [x, y] = [-y, x + y];
+  return [x, y];
+}
+
+/** A key turned about the origin; the board turns about the anchor key, which Xentonal's layout does by itself. */
+function rotateKey(k: XtKey, turns: number): XtKey {
+  const [x, y] = rotateStep(k.x, k.y, turns);
+  return { x, y };
+}
+
+/**
+ * The (w, h) matrix a pitch generator maps keys with, for meantonal, which
+ * spells: the interval one key east plays, and one key down-right, as whole
+ * tones and diatonic semitones. Worked out from the Xentonal geometry, so the
+ * two always agree. A (p, g) interval is (5p + 3g, 2p + g) in (w, h): exactly,
+ * both ways, so every key has one spelling.
+ *
+ * Needs a usable tuning; for one that isn't, the default tuning stands in, so
+ * the names and the colours drawn from them still have something to show.
+ */
+export function layoutMatrix(g: Pick<PitchGenerator, "layout" | "rotation" | "tuning" | "customLayout">): Map2D {
+  const geo = xtGeometry({ ...g, anchorNote: "F4", anchorKey: [0, 0] })
+    ?? xtGeometry({ ...g, tuning: DEFAULT_TUNING, anchorNote: "F4", anchorKey: [0, 0] });
+  if (geo === null) return new Map2D(1, 0, 0, 1);
+  const at = (x: number, y: number) => {
+    const u = geo.layout.pitch({ x, y })!; // den is 1: every layout's keys have determinant ±1
+    return { w: 5 * u.p + 3 * u.g, h: 2 * u.p + u.g };
+  };
+  const e = at(1, 0), dr = at(0, 1);
+  return new Map2D(e.w, dr.w, e.h, dr.h);
+}
+
+/**
+ * A layout's intervals, unrotated, as a custom layout would give them: what
+ * the east and up-right keys play. What choosing Custom starts from.
+ */
+export function layoutAsCustom(g: PitchGenerator): CustomLayout | null {
+  const geo = xtGeometry({ ...g, rotation: 0, anchorNote: "F4", anchorKey: [0, 0] });
+  if (geo === null) return null;
+  const at = (x: number, y: number) => geo.layout.pitch({ x, y })!;
+  const e = at(1, 0), ur = at(1, -1);
+  return { east: { p: e.p, g: e.g }, upRight: { p: ur.p, g: ur.g } };
+}
+
+/** The board's centre key — the natural place to pin an anchor note. */
+export const CENTRE_KEY: readonly [number, number] = [3, 3];
 
 const QUALITY: Record<string, string> = {
   P: "perfect", M: "major", m: "minor", A: "augmented", d: "diminished",
@@ -122,49 +284,6 @@ export function stepIntervalName(matrix: Map2D, dx: number, dy: number): string 
       : QUALITY[m[1]];
   const name = STEP_NAME[code] ?? `${quality} ${ORDINAL[number - 1] ?? `${number}th`}`;
   return down ? `${name} down` : name;
-}
-
-// --- Rotation ---------------------------------------------------------------
-
-/**
- * One sixth of a turn clockwise, as it acts on a grid direction: east (1, 0)
- * goes to (0, 1), which on screen is the next edge round clockwise.
- */
-export function rotateStep(dx: number, dy: number, turns = 1): [number, number] {
-  let x = dx, y = dy;
-  for (let i = ((turns % 6) + 6) % 6; i > 0; i--) [x, y] = [-y, x + y];
-  return [x, y];
-}
-
-// The inverse of that, as a matrix: to find the pitch at a key of a mapping
-// turned clockwise, turn the key back anticlockwise and ask the unturned one.
-const UNTURN = new Map2D(1, 1, -1, 0);
-
-/**
- * The matrix a pitch generator actually maps keys with: its layout's, turned
- * by `rotation` sixths of a turn clockwise about the anchor key.
- *
- * Still a 2×2 integer matrix, so a rotated mapping needs nothing new from the
- * firmware — and because the anchor is worked out from this matrix
- * (`anchorVec`), the anchor note stays on the anchor key however it is turned.
- */
-export function layoutMatrix(g: Pick<PitchGenerator, "layout" | "rotation">): Map2D {
-  let m = LAYOUTS[g.layout].matrix;
-  for (let i = ((((g.rotation ?? 0) % 6) + 6) % 6); i > 0; i--) m = m.compose(UNTURN);
-  return m;
-}
-
-/** The board's centre key — the natural place to pin an anchor note. */
-export const CENTRE_KEY: readonly [number, number] = [3, 3];
-
-export function pitchAt(
-  layout: Layout,
-  x: number,
-  y: number,
-  offset: readonly [number, number] = [0, 0],
-): Pitch {
-  const v = layout.matrix.map(new MapVec(x + offset[0], y + offset[1]));
-  return new Pitch(v.x + layout.anchor.w, v.y + layout.anchor.h);
 }
 
 function glyphs(n: number): string {
@@ -696,6 +815,8 @@ export function matchToleranceCents(bendSemitones = MPE_BEND_SEMITONES): number 
  */
 export interface PitchGenerator {
   layout: LayoutId;
+  /** The intervals of the custom layout; kept when another layout is chosen. */
+  customLayout?: CustomLayout;
   tuning: Tuning;
   /** SPN, e.g. "D4". */
   anchorNote: string;
@@ -778,10 +899,9 @@ export function pitchOn(m: PitchMap, x: number, y: number): Pitch {
 // --- Xentonal geometry, and the `X` frame -------------------------------------
 
 /**
- * A pitch generator as Xentonal has it: the tuning, its diatonic scale, and a
- * layout. The keys are the grid's own unit vectors, (1, 0) and (0, 1), playing
- * the steps that the layout matrix sends them to; the anchor key plays the
- * anchor note. Rotation is already in the matrix.
+ * A pitch generator as Xentonal has it: the tuning, its scale at the tuning's
+ * depth, and a layout: two keys (`layoutKeys`, turned by the rotation) and the
+ * steps of the scale each plays, with the anchor key playing the anchor note.
  */
 export interface XtGeometry {
   tuning: XtTuning;
@@ -799,21 +919,28 @@ function anchorPitchOf(g: PitchGenerator): Pitch {
   }
 }
 
-/** A pitch generator's Xentonal geometry, or null for an unusable tuning. */
-export function xtGeometry(g: Pick<PitchGenerator, "tuning" | "layout" | "rotation" | "anchorNote" | "anchorKey">): XtGeometry | null {
-  const id = JSON.stringify([g.tuning, g.layout, g.rotation ?? 0, g.anchorNote, g.anchorKey]);
+/**
+ * A pitch generator's Xentonal geometry, or null for an unusable tuning or
+ * custom layout.
+ */
+export function xtGeometry(
+  g: Pick<PitchGenerator, "tuning" | "layout" | "rotation" | "anchorNote" | "anchorKey" | "customLayout">,
+): XtGeometry | null {
+  const custom = g.layout === "custom" ? customLayoutOf(g) : null;
+  const id = JSON.stringify([g.tuning, g.layout, custom, g.rotation ?? 0, g.anchorNote, g.anchorKey]);
   const hit = geometryCache.get(id);
   if (hit !== undefined) return hit;
 
   let out: XtGeometry | null = null;
   const tuning = xtTuning(g.tuning);
   const mos = tuning && scaleOf(g.tuning);
-  if (tuning && mos) {
-    const m = layoutMatrix(g as PitchGenerator);
-    const s1 = mos.toSteps(xtInterval(m.m00, m.m10));
-    const s2 = mos.toSteps(xtInterval(m.m01, m.m11));
-    if (s1 && s2) {
-      const keys: XtMap2D = { m00: 1, m01: 0, m10: 0, m11: 1 };
+  const lk = tuning && mos && layoutKeys(g, mos);
+  if (tuning && mos && lk) {
+    const turns = g.rotation ?? 0;
+    const [k1, k2] = lk.keys.map((k) => rotateKey(k, turns));
+    const [s1, s2] = lk.steps;
+    {
+      const keys: XtMap2D = { m00: k1.x, m01: k2.x, m10: k1.y, m11: k2.y };
       const steps: XtMap2D = { m00: s1.x, m01: s2.x, m10: s1.y, m11: s2.y };
       const anchorKey: XtKey = { x: g.anchorKey[0], y: g.anchorKey[1] };
       const layout = XtLayout.create(keys, steps, anchorKey, xtPitch(anchorPitchOf(g as PitchGenerator)), mos);
@@ -880,6 +1007,10 @@ export function geometryBoardError(geo: XtGeometry): string | null {
 export function pitchMapError(g: PitchGenerator): string | null {
   const err = tuningError(g.tuning);
   if (err) return err;
+  if (g.layout === "custom") {
+    const c = customLayoutError(customLayoutOf(g));
+    if (c) return c;
+  }
   const geo = xtGeometry(g);
   if (geo === null) return "Xentonal can't lay this tuning out on the keys at this depth.";
   return geometryBoardError(geo);

@@ -23,7 +23,6 @@ import {
   keyCents,
   keyMidi,
   noteName,
-  pitchAt,
   pitchFrame,
   tuningError,
   edoTuning,
@@ -101,6 +100,20 @@ function gridCoords(boards = 1) {
   return out;
 }
 
+// The three layouts as they were before they were worked out from the scale:
+// fixed (w, h) matrices from grid to pitch, and the anchors that put D4 on the
+// centre key. In meantone at the diatonic depth the new layouts must be
+// exactly these, so they are kept here as the reference.
+const LEGACY = {
+  bosanquet: { matrix: [1, 0, 0, 1], anchor: { w: 23, h: 7 } },
+  "wicki-hayden": { matrix: [1, -2, 0, -1], anchor: { w: 29, h: 13 } },
+  "harmonic-table": { matrix: [2, -1, 0, -1], anchor: { w: 23, h: 13 } },
+};
+const pitchAt = (l, x, y) => {
+  const [a, b, c, d] = l.matrix;
+  return new Pitch(a * x + b * y + l.anchor.w, c * x + d * y + l.anchor.h);
+};
+
 const pitchMapFor = (patch) => {
   const m = defaultPitchMap();
   m.generator = { ...m.generator, ...patch };
@@ -125,7 +138,7 @@ section("1. golden: 31-EDO output is unchanged from the pre-change code");
     const m = pitchMapFor({ layout: id });
     for (const [x, y] of gridCoords(1)) {
       const p = generatePitchAt(m.generator, x, y);
-      const legacy = pitchAt(LAYOUTS[id], x, y); // the untouched original path
+      const legacy = pitchAt(LEGACY[id], x, y); // the original fixed matrices
       ok(p.w === legacy.w && p.h === legacy.h, `${id} pitch vector at ${x},${y}`,
          `got (${p.w},${p.h}) want (${legacy.w},${legacy.h})`);
       const got = keyMidi(m.generator, x, y); // the default tuning is 31-EDO
@@ -149,8 +162,8 @@ section("2. anchor: SPN note on a key reproduces the compiled-in anchors");
   ok(ht.w === 23 && ht.h === 13, "Harmonic Table D4 on (3,3) is (23,13)", `got (${ht.w},${ht.h})`);
   for (const id of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
     const a = anchorVec(pitchMapFor({ layout: id }).generator);
-    ok(a.w === LAYOUTS[id].anchor.w && a.h === LAYOUTS[id].anchor.h,
-       `${id} derived anchor matches LAYOUTS literal`);
+    ok(a.w === LEGACY[id].anchor.w && a.h === LEGACY[id].anchor.h,
+       `${id} derived anchor matches the legacy literal`);
   }
   // The anchor note must land on the anchor key, whatever the layout or note.
   for (const id of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
@@ -1150,6 +1163,121 @@ section("17. Scala output: each key's channel and note, and the .scl/.kbm files 
     ok(outputFrame(null).every((byte, i) => (i === 0 ? byte === 0x4f : byte === 0)), "MPE is 'O' with mode 0");
     ok(scalaValue(map, 3, 3) === 60 + 5 && map.a === 5 && map.b === 3,
        "31-EDO Bosanquet: a whole tone is 5 steps, a diatonic semitone 3, and D4 is C4 + 5");
+  }
+}
+
+// --- 18. layouts from the scale ------------------------------------------------
+
+section("18. layouts: worked out from the scale, the Harmonic Table where it means it, custom intervals");
+{
+  const { wickiOffset, harmonicTableAvailable, layoutAsCustom, customLayoutError, layoutMatrix, stepName,
+          DEFAULT_CUSTOM_LAYOUT, rotateStep } = await import("../src/lib/tuning.ts");
+  const { Interval: XtInterval } = await import("../src/lib/xentonal/index.ts");
+
+  ok(wickiOffset(5, 2) === -2 && wickiOffset(7, 5) === -1 && wickiOffset(12, 7) === -1 && wickiOffset(2, 3) === 0,
+     "Wicki-Hayden's other key: round(½ − more/less)", [wickiOffset(5, 2), wickiOffset(7, 5), wickiOffset(12, 7), wickiOffset(2, 3)].join());
+  ok(wickiOffset(2, 1) === -2 && wickiOffset(3, 1) === -3 && wickiOffset(1, 1) === -1,
+     "…a tie, when the less common step comes once, goes to −more");
+
+  // Across tunings and depths: what each layout puts where, in the scale's steps.
+  const TUNINGS = [
+    edoTuning(31), edoTuning(12), edoTuning(22), fifthTuning(696.578), fifthTuning(710),
+    { period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 440 }, depth: 0 },
+    { period: OCTAVE, generator: { kind: "cents", cents: 234.5 }, depth: 0 },
+    { period: { kind: "division", parts: 2 }, generator: { kind: "cents", cents: 105 }, depth: 0 },
+  ];
+  let cases = 0;
+  for (const t0 of TUNINGS) {
+    for (let depth = 0; depth <= Math.min(deepestDepth(t0), 7); depth++) {
+      const tuning = { ...t0, depth };
+      const mos = scaleOf(tuning);
+      const c = mos.m.m10, d = mos.m.m11;
+      const xMore = c > d || (c === d && mos.sigma >= 0);
+      const [nMore, nLess] = xMore ? [c, d] : [d, c];
+      const more = xMore ? "1,0" : "0,1", less = xMore ? "0,1" : "1,0";
+      const tag = `${JSON.stringify(tuning.generator)} on ${JSON.stringify(tuning.period)} depth ${depth} (${scaleSignature(mos)})`;
+      const stepsAt = (layout, x, y, rotation = 0) => {
+        const g = pitchMapFor({ tuning, layout, rotation, anchorNote: "F4", anchorKey: [0, 0] }).generator;
+        const geo = xtGeometry(g);
+        const u = geo.layout.pitch({ x, y });
+        const st = geo.mos.toSteps(new XtInterval(u.p, u.g));
+        return `${st.x},${st.y}`;
+      };
+      ok(stepsAt("bosanquet", 1, 0) === more && stepsAt("bosanquet", 0, 1) === less,
+         `${tag}: Bosanquet has the more common step east and the other down-right`);
+      const k = wickiOffset(nMore, nLess);
+      ok(stepsAt("wicki-hayden", 1, 0) === more && stepsAt("wicki-hayden", k, -1) === less,
+         `${tag}: Wicki-Hayden has it east and the other on (${k}, −1)`);
+      if (nLess === 1) {
+        const g = pitchMapFor({ tuning, layout: "wicki-hayden", anchorNote: "F4", anchorKey: [0, 0] }).generator;
+        const u = xtGeometry(g).layout.pitch({ x: 0, y: -1 });
+        ok(u.p === 1 && u.g === 0, `${tag}: Wicki-Hayden puts the period up-left`, `${u.p},${u.g}`);
+      }
+      // Turned, each layout plays at the turned key what it played unturned.
+      for (const layout of ["bosanquet", "wicki-hayden"]) for (let r = 1; r < 6; r++) {
+        ok([[1, 0], [0, 1], [1, -1]].every(([x, y]) => stepsAt(layout, ...rotateStep(x, y, r), r) === stepsAt(layout, x, y)),
+           `${tag}: ${layout} turned ${r * 60}° keeps its steps`);
+      }
+      // Names and sounds agree on every key, in any tuning: meantonal's
+      // spelling, converted to (p, g), is the pitch Xentonal plays there.
+      for (const layout of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
+        const g = pitchMapFor({ tuning, layout, rotation: depth % 6 }).generator;
+        const geo = xtGeometry(g);
+        ok(gridCoords(1).every(([x, y]) => {
+          const a = xtPitch(generatePitchAt(g, x, y)), b = geo.layout.pitch({ x, y });
+          return a.p === b.p && a.g === b.g;
+        }), `${tag}: ${layout} spells every key as the pitch it plays`);
+      }
+      cases++;
+    }
+  }
+  console.log(`  ${cases} tuning-and-depth cases`);
+
+  ok(harmonicTableAvailable(edoTuning(31)) && harmonicTableAvailable(edoTuning(12)) &&
+     harmonicTableAvailable(fifthTuning(500)) && harmonicTableAvailable(edoTuning(7)),
+     "the Harmonic Table is offered for meantone-range generators on 2/1, a fourth included");
+  ok(!harmonicTableAvailable(fifthTuning(720)) && !harmonicTableAvailable(fifthTuning(680)) &&
+     !harmonicTableAvailable({ ...edoTuning(31), period: { kind: "ratio", ratio: 3 } }),
+     "…and not at 720¢, below 4\\7, or on another period");
+
+  // Custom: choosing it starts from the layout showing, and plays the same.
+  for (const layout of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
+    for (const tuning of [edoTuning(31), { ...fifthTuning(700), depth: 6 }]) {
+      const g = pitchMapFor({ tuning, layout, rotation: 2 }).generator;
+      const c = layoutAsCustom(g);
+      const gc = { ...g, layout: "custom", customLayout: c };
+      ok(gridCoords(1).every(([x, y]) => keyCents(g, x, y) === keyCents(gc, x, y)),
+         `${layout} in ${JSON.stringify(tuning.generator)} depth ${tuning.depth}, as custom, plays the same`, JSON.stringify(c));
+    }
+  }
+  ok(JSON.stringify(layoutAsCustom(pitchMapFor({ layout: "wicki-hayden" }).generator)) === JSON.stringify(DEFAULT_CUSTOM_LAYOUT),
+     "meantone Wicki-Hayden as custom is a whole tone east and a fifth up-right, the default");
+  ok(JSON.stringify(layoutAsCustom(pitchMapFor({ layout: "harmonic-table" }).generator)) ===
+     JSON.stringify({ east: { p: -2, g: 4 }, upRight: { p: 0, g: 1 } }), "…and the Harmonic Table a third and a fifth");
+  ok(customLayoutError({ east: { p: 1, g: 2 }, upRight: { p: 2, g: 4 } }) !== null, "two intervals on one line are refused");
+  ok(customLayoutError({ east: { p: 65, g: 0 }, upRight: { p: 0, g: 1 } }) !== null &&
+     customLayoutError({ east: { p: 0.5, g: 0 }, upRight: { p: 0, g: 1 } }) !== null, "…and so are ones too large or fractional");
+  {
+    const g = pitchMapFor({ layout: "custom", customLayout: { east: { p: 1, g: 2 }, upRight: { p: 2, g: 4 } } }).generator;
+    ok(pitchMapError(g) !== null && pitchFrame({ generator: g }) === null && keyCents(g, 3, 3) === null,
+       "a refused custom layout sends nothing and plays nothing, with a reason", String(pitchMapError(g)));
+    const ok2 = pitchMapFor({ layout: "custom", customLayout: { east: { p: 1, g: 0 }, upRight: { p: 0, g: 1 } } }).generator;
+    ok(pitchMapError(ok2) === null && pitchFrame({ generator: ok2 }) !== null, "a period east and a generator up-right is fine");
+    ok(stepName(ok2, 1, 0) === "perfect octave" && noteName(generatePitchAt(ok2, 3, 3)) === "D4",
+       "…its step east is an octave, D4 still on the centre", stepName(ok2, 1, 0));
+    const bp = { ...ok2, tuning: { period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 440 }, depth: 5 } };
+    ok(stepName(bp, 1, 0) === "period · 1902.0¢", "…and on 3/1 it is named as the period", stepName(bp, 1, 0));
+  }
+
+  // Step names outside the diatonic come from the scale itself.
+  {
+    const g = pitchMapFor({ tuning: { ...edoTuning(31), depth: 5 } }).generator;
+    ok(/^1L · /.test(stepName(g, 1, 0)) && /^1s · /.test(stepName(g, 0, 1)) && /^1L − 1s · /.test(stepName(g, 1, -1)),
+       "7L 5s Bosanquet: east a large step, down-right a small one, up-right their difference",
+       `${stepName(g, 1, 0)} / ${stepName(g, 0, 1)} / ${stepName(g, 1, -1)}`);
+    const w = pitchMapFor({ tuning: { ...edoTuning(12), depth: 5 } }).generator;
+    ok(/^1 step · 100\.0¢$/.test(stepName(w, 1, 0)), "12 equal notes: east is one step of 100¢", stepName(w, 1, 0));
+    ok(stepName(pitchMapFor({}).generator, 1, 0) === "whole tone", "the diatonic keeps meantonal's names");
   }
 }
 

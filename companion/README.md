@@ -6,7 +6,7 @@ and listening to its MIDI output over [Web MIDI](https://developer.mozilla.org/d
 
 Svelte 5 + TypeScript + Tailwind, built with Vite into a single HTML file. Two
 libraries own the music. [meantonal](https://meantonal.org/) owns the words: note
-names, the chain of fifths, intervals, the three layouts as meantone bases.
+names, the chain of fifths, intervals.
 **Xentonal** owns the numbers: every key's pitch and colour is worked out by its
 TypeScript port, in `src/lib/xentonal/`, which is the same library the board
 runs in C (`../Core/Inc/xentonal.h`), in the same float32 steps. The app never
@@ -61,8 +61,9 @@ EDOs and a list of the rest, offered when the period is 2/1, plus a ruler over
 the whole period and a cents box, all showing and setting the same number), a
 depth with − and + that names the scale it gives ("5L 2s", "12 notes, equal"),
 and concert pitch as a note and a frequency; the **layout**, picked from live icons — 2×2 board tilings drawn in
-the preset's own colour rows — with the interval each direction makes, buttons to
-turn it in 60° steps, and the anchor note that places it on the keys;
+the preset's own colour rows — with the interval each direction makes, two
+intervals to type for a custom layout, buttons to turn it in 60° steps, and the
+anchor note that places it on the keys;
 and the **colour rows**. Last, because it is used least, comes the keyboard
 itself: every key in its LED colour, labelled by what it sounds (note name, MIDI
 number, bend or frequency, worked out as the board does), with a brush for painting individual keys over the
@@ -158,10 +159,9 @@ A **preset** is how the instrument is set up: an LED mapping *and* a pitch
 mapping, with room for further preset-scoped settings. One selector serves both
 tabs, because switching preset changes what the instrument looks like and what it
 plays together. A layout can be **rotated** in sixths of a turn about the anchor key
-(`rotation`, `layoutMatrix` in `tuning.ts`). It is the layout's matrix composed
-with a 60° turn of the grid, so it is still a 2×2 integer matrix: the firmware
-needs nothing new, and the colours turn with the notes because both take their
-geometry from the same place.
+(`rotation` in `tuning.ts`): its two key vectors are turned, and Xentonal turns
+the rest, so the firmware needs nothing new, and the colours turn with the notes
+because both take their geometry from the same place.
 
 Both halves are keyed by **absolute grid coordinate**, not LED
 index, so one scheme covers however many boards are attached and survives them
@@ -284,10 +284,39 @@ Presets saved before periods and depths held `{ kind: "edo" }` or
 `{ kind: "fifth" }`; `normaliseTuning` reads them as a fifth of the octave at
 depth 4.
 
-Until the layout, colour and naming phases land, some parts stay diatonic: the
-layouts are still the meantone matrices, read as moves along any tuning's chain
-(they stay unimodular, so every key still has one pitch); note names are
-meantonal's; and letter landmarks and wrapping colour rows to an EDO apply only
+### Layouts
+
+A layout is two keys and what each plays (`layoutKeys` in `tuning.ts`), handed
+to Xentonal as key vectors K and step vectors V; the rotation turns K.
+
+- **Bosanquet** puts the scale's more common step east (the larger, if there are
+  as many of each) and the other down-right.
+- **Wicki-Hayden** puts the more common step east and the other on key (k, −1),
+  k = round(½ − more/less) (`wickiOffset`); where that is a tie — the less
+  common step comes once a period — k = −more, which puts the period up-left.
+- **Harmonic Table** is fixed in periods and generators: four generators less
+  two periods east (a major third) and a generator up-right. It is offered only
+  on 2/1 with a generator from 4\7 to under 3\5 (`harmonicTableAvailable`); a
+  preset already in it keeps playing its pattern elsewhere, with a note.
+- **Custom** is two intervals in periods and generators, east and up-right,
+  each within ±64 and not on one line (`customLayoutError`). Choosing it starts
+  from the layout on the keys (`layoutAsCustom`), and it keeps its intervals in
+  `customLayout` when another layout is chosen.
+
+Bosanquet and Wicki-Hayden therefore follow the depth: in 31-EDO at depth 5
+(7L 5s) Bosanquet's east key is the 3-step semitone, not the whole tone. In
+meantone at depth 4 all three named layouts are exactly the fixed (w, h)
+matrices they used to be, and `check:tuning` keeps those as its reference.
+
+Names still come from meantonal. A (p, g) interval is (5p + 3g, 2p + g) in
+(w, h), exactly both ways, so `layoutMatrix` derives meantonal's matrix from
+the Xentonal geometry and every key has one spelling (every layout's keys have
+determinant ±1). Outside a seven-note scale of the octave, the interval each
+direction makes is named in the scale's own steps ("1L", "1L − 1s", "period")
+with its width in cents (`stepName`).
+
+Until the colour and naming phases land, some parts stay diatonic: note names
+are meantonal's; and letter landmarks and wrapping colour rows to an EDO apply only
 to a seven-note scale of the octave (`hasDiatonicLetters`, `wrapEdoOf`). Scala
 files need an EDO of the octave.
 
@@ -335,8 +364,8 @@ languages and a wire format:
 | Command | What it proves |
 |---------|----------------|
 | `npm run check` | `svelte-check`: types across the app |
-| `npm run check:tuning` | that Xentonal, which computes, says what meantonal, which names, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation (every period at every depth to 8 laid out and sent, the scale each depth names, old presets' tunings read in), the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping and Scala files. 22,872 assertions |
-| `npm run check:firmware` | compiles `../Core/Src/xtmap.c` and `xentonal.h` **untouched** into a host program, feeds it the app's own `X` and `Y` frames — every offered EDO and historical meantones, meantone at other depths, and tunings on 3/1, 5/1, 8/1, 1\2 and 1\7 of the octave; three layouts, six rotations, three anchors and concert pitches, two bend ranges, nine colour schemes — and requires every key to agree **bit for bit**: the float32 cents, the note, the bend and the colour. 2,497,500 keys of pitch and 4,041,954 of colour, plus the board's built-in defaults byte for byte against the app's default preset |
+| `npm run check:tuning` | that Xentonal, which computes, says what meantonal, which names, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation (every period at every depth to 8 laid out and sent, the scale each depth names, old presets' tunings read in), the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping, Scala files, and layouts across tunings and depths (which step each key plays, Wicki-Hayden's tie, names agreeing with sounds, custom layouts). 23,847 assertions |
+| `npm run check:firmware` | compiles `../Core/Src/xtmap.c` and `xentonal.h` **untouched** into a host program, feeds it the app's own `X` and `Y` frames — every offered EDO and historical meantones, meantone at other depths, and tunings on 3/1, 5/1, 8/1, 1\2 and 1\7 of the octave; three layouts and three custom ones, six rotations, three anchors and concert pitches, two bend ranges, nine colour schemes — and requires every key to agree **bit for bit**: the float32 cents, the note, the bend and the colour. 4,995,000 keys of pitch and 8,083,908 of colour, plus the board's built-in defaults byte for byte against the app's default preset |
 | `npm run check:scala` | extracts `mapped_for_xy` and its helpers **verbatim** from `../Core/Src/main.c`, compiles them with clang, and checks every key of a four-board grid gets the channel and note the app expects over EDOs 7 to 72, three layouts, six rotations and two anchors — 40,176 keys — plus four validation cases |
 
 The 12-TET case is the one to keep: at a 700¢ fifth a wrong coefficient would not
@@ -364,7 +393,7 @@ keys in the wrong places rather than an error.
 |---|---|
 | `src/lib/serial.ts` | Web Serial transport, frame parsing, resync |
 | `src/lib/engine.ts` | frame ingestion, per-key stats, press capture |
-| `src/lib/tuning.ts` | tunings (period, generator, depth) and their validation, layouts in meantone terms, note names, the Xentonal geometry (`xtGeometry`), each key's pitch (`keyCents`, `keyMidi`), `pitchFrame` (`X`) |
+| `src/lib/tuning.ts` | tunings (period, generator, depth) and their validation, the layouts (`layoutKeys`, `layoutMatrix`, `stepName`), note names, the Xentonal geometry (`xtGeometry`), each key's pitch (`keyCents`, `keyMidi`), `pitchFrame` (`X`) |
 | `src/lib/colorMaps.ts` | colour semantics, `generateColorAt`, `colourFrame` (`Y`) |
 | `src/lib/xentonal/` | Xentonal's TypeScript port, copied in by `../tools/sync-xentonal.sh`; not edited here |
 | `src/lib/autoColors.ts` | colours worked out from the width of the fifth |

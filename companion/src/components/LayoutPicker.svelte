@@ -6,12 +6,18 @@
   // preview rather than fixed artwork: edit the palette and all of them follow.
   // Picking a layout changes only the layout. The palette, the tuning and the
   // anchor all stay as they are.
+  //
+  // Bosanquet and Wicki-Hayden are worked out from the tuning's scale, so they
+  // follow the depth; the Harmonic Table is offered only for a meantone-range
+  // generator on the octave; Custom takes two intervals, in periods and
+  // generators, and starts from whatever layout was showing.
 
   import {
-    LAYOUTS, CENTRE_KEY, generatePitchAt, hzAt, noteName, referenceOf, tuningError, stepIntervalName,
-    layoutMatrix, rotateStep,
-    type LayoutId,
+    LAYOUTS, CENTRE_KEY, CUSTOM_LIMIT, generatePitchAt, hzAt, noteName, referenceOf, tuningError, stepName,
+    rotateStep, harmonicTableAvailable, customLayoutOf, customLayoutError, layoutAsCustom, xtTuning,
+    type LayoutId, type CustomLayout, type PG,
   } from "../lib/tuning";
+  import { Interval as XtInterval } from "../lib/xentonal/index.ts";
   import { generateColorAt } from "../lib/colorMaps";
   import { ledColor } from "../lib/ledColor";
   import { ICON_SHIFT } from "../lib/tilingIcon";
@@ -66,12 +72,47 @@
   const steps = $derived(
     BASE_DIRECTIONS.map(([bx, by]) => {
       const [dx, dy] = rotateStep(bx, by, rotation);
-      return { ...arrow(dx, dy), dx, dy, name: stepIntervalName(layoutMatrix(pitchGen), dx, dy) };
+      return { ...arrow(dx, dy), dx, dy, name: stepName(pitchGen, dx, dy) };
     }),
   );
 
   function rotate(turns: number) {
     updatePitchGenerator({ rotation: (((rotation + turns) % 6) + 6) % 6 });
+  }
+
+  const htAvailable = $derived(harmonicTableAvailable(pitchGen.tuning));
+
+  function choose(layout: LayoutId) {
+    if (layout === pitchGen.layout) return;
+    if (layout !== "custom") {
+      updatePitchGenerator({ layout });
+      return;
+    }
+    // Custom keeps the intervals it was last given; the first time, it starts
+    // from the layout on the keys now, so choosing it changes nothing audible.
+    const customLayout = pitchGen.customLayout ?? layoutAsCustom(pitchGen) ?? customLayoutOf(pitchGen);
+    updatePitchGenerator({ layout, customLayout });
+  }
+
+  const custom = $derived(customLayoutOf(pitchGen));
+  const customError = $derived(pitchGen.layout === "custom" ? customLayoutError(custom) : null);
+  const CUSTOM_ROWS = [
+    { key: "east", label: "East", dir: [1, 0] },
+    { key: "upRight", label: "Up-right", dir: [1, -1] },
+  ] as const;
+
+  function setCustom(which: keyof CustomLayout, field: keyof PG, raw: string) {
+    const v = Number(raw);
+    if (!Number.isFinite(v)) return;
+    const next = { ...custom, [which]: { ...custom[which], [field]: Math.trunc(v) } };
+    updatePitchGenerator({ customLayout: next });
+  }
+
+  /** An interval's width in the current tuning, for beside the inputs. */
+  function widthOf(v: PG): string {
+    const t = xtTuning(pitchGen.tuning);
+    if (!t || !Number.isInteger(v.p) || !Number.isInteger(v.g)) return "—";
+    return `${new XtInterval(v.p, v.g).cents(t).toFixed(1)}¢`;
   }
 
   /** How the live colour generator would fill an icon key under a layout. */
@@ -99,25 +140,58 @@
   <div class="grid grid-cols-2 gap-2.5 min-[720px]:grid-cols-4" role="radiogroup" aria-label="Layout">
     {#each Object.values(LAYOUTS) as l}
       {@const selected = pitchGen.layout === l.id}
+      {@const unavailable = l.id === "harmonic-table" && !htAvailable}
       <button
         class="option"
         class:selected
         role="radio"
         aria-checked={selected}
-        onclick={() => updatePitchGenerator({ layout: l.id })}
+        disabled={unavailable && !selected}
+        title={unavailable ? "The Harmonic Table needs a 2/1 period and a generator from 4\\7 up to 3\\5 of it (685.7¢ to 720¢)." : undefined}
+        onclick={() => choose(l.id)}
       >
         <span class="icon"><TilingIcon fill={fillFor(l.id)} /></span>
         <span class="name">{l.name}</span>
       </button>
     {/each}
-
-    <!-- Choosing two basis vectors by hand. Not built yet: it needs pitch
-         arithmetic that can step outside a single octave/fifth-generated basis. -->
-    <button class="option" role="radio" aria-checked="false" disabled title="Not available yet">
-      <span class="icon"><TilingIcon /></span>
-      <span class="name">Custom</span>
-    </button>
   </div>
+
+  {#if pitchGen.layout === "harmonic-table" && !htAvailable}
+    <p class="note" style="border-color: var(--warn); color: var(--warn)">
+      The Harmonic Table is a pattern of major thirds and fifths, which this tuning doesn't have: it
+      needs a 2/1 period and a generator from 4\7 up to 3\5 of it. The keys still play its pattern of
+      periods and generators.
+    </p>
+  {/if}
+
+  {#if pitchGen.layout === "custom"}
+    <div class="mt-3 flex flex-wrap items-end gap-x-6 gap-y-3" role="group" aria-label="Custom layout intervals">
+      {#each CUSTOM_ROWS as row}
+        <div class="field">
+          {row.label}: periods, generators
+          <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
+            {#each ["p", "g"] as const as field}
+              <input
+                class="btn mono"
+                style="width: 64px"
+                type="number"
+                step="1"
+                min={-CUSTOM_LIMIT}
+                max={CUSTOM_LIMIT}
+                value={custom[row.key][field]}
+                aria-label="{row.label} interval: {field === 'p' ? 'periods' : 'generators'}"
+                onchange={(e) => setCustom(row.key, field, e.currentTarget.value)}
+              />
+            {/each}
+            <span class="mono text-xs" style="color: var(--text-dim)">{widthOf(custom[row.key])}</span>
+          </div>
+        </div>
+      {/each}
+    </div>
+    {#if customError}
+      <p class="note" style="border-color: var(--crit); color: var(--crit)">{customError}</p>
+    {/if}
+  {/if}
 
   <div class="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2">
     <ul class="steps" aria-label="Interval in each direction">
@@ -252,6 +326,14 @@
   .option.selected {
     border-color: var(--accent);
     color: var(--text);
+  }
+  .note {
+    margin: 12px 0 0;
+    border-left: 3px solid;
+    border-radius: 6px;
+    padding: 8px 12px;
+    font-size: 12px;
+    background: var(--panel-2);
   }
   .option:disabled {
     opacity: 0.5;

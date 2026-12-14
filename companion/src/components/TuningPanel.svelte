@@ -17,7 +17,7 @@
     REFERENCE_HZ_MIN, REFERENCE_HZ_MAX,
     effectiveEdo, edoOfTuning, effectiveDepth, deepestDepth, generatorCents, isOctave,
     periodCents, periodName, pitchMapError, referenceOf, referenceError, referenceOffsetCents,
-    samePeriod, scaleOf, scaleSignature, tuningError,
+    samePeriod, scaleOf, scaleSignature, tuningError, customLayoutError, customLayoutOf,
     type Period, type Tuning,
   } from "../lib/tuning";
   import {
@@ -38,7 +38,11 @@
   const octave = $derived(isOctave(tuning.period));
   const period = $derived(periodCents(tuning.period));
   const generator = $derived(generatorCents(tuning));
-  const error = $derived(tuningError(tuning) ?? pitchMapError(gen));
+  // A custom layout's own trouble is the Layout panel's to say.
+  const error = $derived(
+    tuningError(tuning) ??
+      (gen.layout === "custom" && customLayoutError(customLayoutOf(gen)) ? null : pitchMapError(gen)),
+  );
   const scale = $derived(scaleOf(tuning));
   const depth = $derived(effectiveDepth(tuning));
   const deepest = $derived(deepestDepth(tuning));

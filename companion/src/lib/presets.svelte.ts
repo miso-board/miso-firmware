@@ -254,8 +254,12 @@ function normalisePitch(raw: any): PitchMap {
     const layout = g.layout in LAYOUTS ? g.layout : DEFAULT_PITCH_GENERATOR.layout;
     const tuning = normaliseTuning(g.tuning);
     const key = Array.isArray(g.anchorKey) ? g.anchorKey.map(Number) : null;
+    const pg = (v: any) => (v && typeof v === "object" ? { p: Number(v.p), g: Number(v.g) } : null);
+    const east = pg(g.customLayout?.east), upRight = pg(g.customLayout?.upRight);
     m.generator = {
       layout,
+      // Only coerced here; customLayoutError judges it, and the layout panel says why.
+      ...(east && upRight ? { customLayout: { east, upRight } } : {}),
       tuning,
       anchorNote: typeof g.anchorNote === "string" ? g.anchorNote : DEFAULT_PITCH_GENERATOR.anchorNote,
       anchorKey:
@@ -532,8 +536,8 @@ function colorsSignature(): string {
   const g = activePitch().generator;
   return JSON.stringify({
     colors: activeColors(),
-    geometry: [g.layout, g.rotation ?? 0, g.anchorNote, g.anchorKey],
-    // Wrapped rows change with the EDO; nothing else about the tuning moves a colour.
+    // The tuning too: which steps a layout puts where follows the scale.
+    geometry: [g.layout, g.customLayout ?? null, g.tuning, g.rotation ?? 0, g.anchorNote, g.anchorKey],
     wrap: wrapPeriod(activeColors().generator, g),
     canGenerate: canPushColorgen(),
     seen: mesh.seen,
