@@ -7,7 +7,7 @@
   // changes through `onchange`, so the two can never disagree.
 
   import { onMount } from "svelte";
-  import { FIFTH_MIN, FIFTH_MAX } from "../lib/tuning";
+  import { FIFTH_MIN, FIFTH_MAX, FIFTH_LARGEST } from "../lib/tuning";
 
   interface Props {
     /** The fifth, in cents. */
@@ -41,7 +41,8 @@
     const cents = FIFTH_MIN + Math.min(1, Math.max(0, t)) * span;
     // To the millicent, which is what the input box shows and the board is sent.
     // The lower endpoint is not a round millicent, so clamp again after rounding.
-    return Math.min(FIFTH_MAX, Math.max(FIFTH_MIN, Math.round(cents * 1000) / 1000));
+    // 720¢ itself is drawn as the end of the ruler but is not a tuning.
+    return Math.min(FIFTH_LARGEST, Math.max(FIFTH_MIN, Math.round(cents * 1000) / 1000));
   }
 
   function draw() {
@@ -207,7 +208,7 @@
     if (dir === 0) return;
     e.preventDefault();
     const next = value + dir * (e.shiftKey ? 1 : 0.1);
-    onchange(Math.min(FIFTH_MAX, Math.max(FIFTH_MIN, Math.round(next * 1000) / 1000)));
+    onchange(Math.min(FIFTH_LARGEST, Math.max(FIFTH_MIN, Math.round(next * 1000) / 1000)));
   }
 </script>
 
@@ -219,7 +220,7 @@
   tabindex="0"
   aria-label="Width of the fifth in cents"
   aria-valuemin={FIFTH_MIN}
-  aria-valuemax={FIFTH_MAX}
+  aria-valuemax={FIFTH_LARGEST}
   aria-valuenow={value}
   aria-valuetext="{value.toFixed(3)} cents"
   onpointerdown={onDown}

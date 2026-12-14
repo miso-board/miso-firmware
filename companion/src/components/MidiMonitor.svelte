@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { mesh, gridCells } from "../lib/mesh.svelte";
   import {
-    LAYOUTS, pitchOn, noteName, midiFor, centsFromBend, tuningLabel, referenceOf,
+    LAYOUTS, pitchOn, noteName, keyMidi, centsFromBend, tuningLabel, referenceOf,
     tuningError, matchToleranceCents,
   } from "../lib/tuning";
   import { activePreset, canPushPitch, pitchIsStale, activeScalaMap } from "../lib/presets.svelte";
@@ -35,19 +35,19 @@
   // note from a neighbouring board is checked against the pitch at its ABSOLUTE
   // coordinate, which is the whole point of the mesh.
   //
-  // Since the board's tuning is now whatever the companion pushed, agreement here
-  // no longer proves the maths: it proves the push arrived and was applied. That
-  // is the more useful check, and the only artefact the two implementations share
-  // is the 17 bytes of the `P` frame.
+  // The board works a key's note out from the `X` frame with the same library
+  // and the same float32 steps as `keyMidi`, so agreement here proves the push
+  // arrived and was applied.
   const expected = $derived.by(() => {
     if (tuningError(gen.tuning)) return [];
-    return gridCells().map((c) => {
-      const p = pitchOn(preset.pitch, c.x, c.y);
-      return {
+    return gridCells().flatMap((c) => {
+      const m = keyMidi({ ...gen, bendSemitones }, c.x, c.y);
+      if (!m) return [];
+      return [{
         label: mesh.boards.length > 1 ? `${c.x},${c.y}` : `S${String(c.sensor).padStart(2, "0")}`,
-        name: noteName(p),
-        ...midiFor(p, gen.tuning, bendSemitones, referenceOf(gen)),
-      };
+        name: noteName(pitchOn(preset.pitch, c.x, c.y)),
+        ...m,
+      }];
     });
   });
 

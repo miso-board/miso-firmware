@@ -17,8 +17,7 @@
     type GeneratorParams, type Partition, type PianoColors,
   } from "../lib/colorMaps";
   import {
-    activeColors, activePitch, updateColorGenerator, paintedCount, colorGenerationLimit,
-    COLORGEN_WRAP_FW,
+    activeColors, activePitch, updateColorGenerator, paintedCount, colorGenerationLimit, XT_FW,
   } from "../lib/presets.svelte";
   import { ui } from "../lib/ui.svelte";
 
@@ -484,7 +483,7 @@
       {#if limit === "firmware"}
         This firmware (<span class="mono">{ui.fwVersion ?? "unknown"}</span>) can't generate this
         scheme on its own; update to
-        <b style="color: var(--text)">{COLORGEN_WRAP_FW.join(".")}</b> or newer.
+        <b style="color: var(--text)">{XT_FW.join(".")}</b> or newer.
       {:else if byPartition}
         The boards can generate up to {COLORGEN_PART_MAX} partitions on their own.
       {:else}

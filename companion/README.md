@@ -4,10 +4,14 @@ The authoring and diagnostic front end for [Miso](../README.md), talking to a
 board over its USB CDC port with [Web Serial](https://developer.mozilla.org/docs/Web/API/Web_Serial_API)
 and listening to its MIDI output over [Web MIDI](https://developer.mozilla.org/docs/Web/API/Web_MIDI_API).
 
-Svelte 5 + TypeScript + Tailwind, built with Vite into a single HTML file. The
-only runtime dependency is [meantonal](https://meantonal.org/), which owns every
-question about what a pitch *is* — the app never reimplements the firmware's
-arithmetic, which is what makes the cross-checks meaningful.
+Svelte 5 + TypeScript + Tailwind, built with Vite into a single HTML file. Two
+libraries own the music. [meantonal](https://meantonal.org/) owns the words: note
+names, the chain of fifths, intervals, the three layouts as meantone bases.
+**Xentonal** owns the numbers: every key's pitch and colour is worked out by its
+TypeScript port, in `src/lib/xentonal/`, which is the same library the board
+runs in C (`../Core/Inc/xentonal.h`), in the same float32 steps. The app never
+reimplements the firmware's arithmetic; it runs the same arithmetic, which is
+what makes the cross-checks exact.
 
 It lives in the firmware repository on purpose; see
 [Why this is not its own repository](#why-this-is-not-its-own-repository).
@@ -32,7 +36,7 @@ Requirements beyond a browser:
 | For | Needs |
 |---|---|
 | `dev`, `build`, `check`, `check:tuning` | Node 24 — `check-tuning.mjs` relies on native TypeScript type-stripping, and `scripts/ts-resolve.mjs` on `node:module`'s `registerHooks` |
-| `check:firmware`, `check:colors` | additionally `python3` and `clang`, plus this being inside a firmware checkout |
+| `check:firmware`, `check:scala` | additionally a C compiler (`cc`; `check:scala` also needs `python3` and `clang`), plus this being inside a firmware checkout |
 
 ## The four tabs
 
@@ -59,11 +63,11 @@ the preset's own colour rows — with the interval each direction makes, buttons
 turn it in 60° steps, and the anchor note that places it on the keys;
 and the **colour rows**. Last, because it is used least, comes the keyboard
 itself: every key in its LED colour, labelled by what it sounds (note name, MIDI
-number, bend or frequency), with a brush for painting individual keys over the
+number, bend or frequency, worked out as the board does), with a brush for painting individual keys over the
 generated colours and a button to reset them. Keys are drawn
 in a single flat colour derived from the LED value (hue kept legible, washed
 toward white with brightness). **MIDI** monitors the board's MPE output and
-checks each received note against what meantonal says that key should sound, at
+checks each received note against what that key should sound (`keyMidi`), at
 its *absolute* coordinate, so a note from a neighbouring board is verified like
 any other.
 
@@ -92,7 +96,7 @@ Status lines the app parses:
 | `MESH self=… \| port=… \| board=… \| stat …` | `src/lib/mesh.svelte.ts` | the grid model |
 
 **Sending.** The app uses a deliberately small subset: `i`, `s`, `x`, `d<N>`,
-`T`, and the push commands `C`, `L`, `Q`, `J` and `O` (or the older `P`, `K` and `G` for firmware that predates them). Everything else in the
+`T`, and the push commands `X` (pitch), `Y` (colours), `C`, `L` and `O`. Everything else in the
 firmware's table — `l`, `M`, `e`, `r`, `k`, `f`, `F`, `n`, `p<N>`, `B!` — is a
 manual diagnostic, driven from a serial terminal or the flashing scripts.
 
@@ -122,26 +126,26 @@ The MIDI monitor checks Scala output by channel and note instead of note and ben
 
 The board reports `fw=miso X.Y.Z` on its `INFO` line, from `FW_VERSION` in
 [`../Core/Src/main.c`](../Core/Src/main.c). `fwAtLeast()` in
-`src/lib/ui.svelte.ts` compares against seven constants in
+`src/lib/ui.svelte.ts` compares against two constants in
 `src/lib/presets.svelte.ts`:
 
 ```ts
-export const PITCH_PUSH_FW    = [0, 7, 0] as const;   // 'P'
-export const PITCH_REFERENCE_FW = [0, 10, 0] as const;  // 'Q': 'P' plus a concert pitch
-export const COLORGEN_PUSH_FW = [0, 8, 0] as const;   // 'K'
-export const COLORGEN_PARTITIONS_FW = [0, 9, 0] as const;   // 'K' carrying partitions
-export const COLORGEN_LIGHTEN_FW = [0, 10, 0] as const;     // 'G': landmark letters and amount
-export const COLORGEN_WRAP_FW = [0, 11, 0] as const;        // 'J': accidental rows wrapped to an EDO
-export const OUTPUT_FW = [0, 12, 0] as const;               // 'O': MPE or Scala output
+export const XT_FW     = [0, 13, 0] as const;   // 'X' and 'Y': pitch and colours, by Xentonal
+export const OUTPUT_FW = [0, 12, 0] as const;   // 'O': MPE or Scala output
 ```
 
-**These gates are load-bearing, not polite.** A board that predates `P` does not
-ignore it — it ignores the `P` byte and then reads the following 16 payload bytes
+**These gates are load-bearing, not polite.** A board that predates `X` does not
+ignore it — it ignores the `X` byte and then reads the following 42 payload bytes
 *as commands*. `0x43` (`C`) and `0x4C` (`L`) are entirely reachable values in a
-millicent count, a signed matrix entry or a palette channel, so an ungated push
-can drop an old board into a 97-byte colour collect that swallows the stream.
-Connecting to older firmware is otherwise fine: with no topology seen the app
-falls back to a single board at the origin and the original `C` colour frame.
+float, a signed vector entry or a palette channel, so an ungated push can drop
+an old board into a 97-byte colour collect that swallows the stream. Older
+firmware is otherwise left alone: the app tells you to update it, and sends it
+neither tuning nor colour parameters. With no topology seen the app falls back
+to a single board at the origin and the original `C` colour frame.
+
+The app speaks only `X` and `Y`. Firmware 0.14.0 removed the meantone frames
+that came before them (`P`, `Q`, `K`, `G`, `J`), and the app stopped sending
+them at the same time.
 
 When changing either side of a wire format, bump `FW_VERSION` and add the gate
 here in the same commit. Nothing enforces this pairing.
@@ -161,11 +165,12 @@ Both halves are keyed by **absolute grid coordinate**, not LED
 index, so one scheme covers however many boards are attached and survives them
 being added, removed or rearranged.
 
-Both halves have the same shape: a **generator that is always present**, with
-per-key overrides layered on top. A pitch generator has to be permanent — a
-coordinate with no pitch is a silent key, and `P` carries parameters rather than
-a table. Pitch overrides are additive exceptions, and retuning never discards
-them; per-key pitch entry is modelled and persisted but has no editor yet.
+Both halves are a **generator that is always present**. A pitch generator has to
+be permanent — a coordinate with no pitch is a silent key, and `X` carries
+parameters rather than a table. Colours can also be painted key by key, on top
+of their generator; pitches cannot. (Per-key pitch overrides were modelled once,
+never had an editor, and never reached the board; they are gone, and an older
+preset carrying them loads without them.)
 
 The colour generator holds only what the rows *look like* — palette, first
 accidental, brightness, the landmark tint. The landmark lightens some keys toward
@@ -195,10 +200,8 @@ middle with as many whole rows of seven either side as fit, and the remainder
 split between a partial row at each end, the sharp end taking the odd one —
 2 7 3 in 12-EDO, 5 7 7 7 5 in 31. The pattern then repeats every EDO-many
 fifths, so a note spelled further out takes the colour of the note it is the
-same as. From firmware 0.11.0 the boards do the wrapping themselves: the app
-sends the EDO and where its window starts in a `J` frame, so any EDO is
-generated on the board. Before that it goes as the partitions it is — up to six
-runs, so up to 33-EDO — and key by key beyond that.
+same as. The boards do the wrapping themselves: the app sends the EDO and where
+its window starts in the `Y` frame, so any EDO is generated on the board.
 
 Accidental rows and partitions can each be **symmetrical** (`symmetricRows`,
 `symmetricPartitions`): only the centre — the naturals, or the first partition —
@@ -259,18 +262,20 @@ and a v1 key as fallbacks and leaving both in place as backups
 
 This is the part worth understanding before changing `pushColors()`.
 
-A **purely procedural** layer goes to the board as one 40-byte `K` frame and is
+A **purely procedural** layer goes to the board as one 86-byte `Y` frame and is
 evaluated *there*, per key, on every board in the grid — so the app can be closed
 and a board attached later still comes up right. A **hand-painted or mixed**
 layer cannot be expressed in parameters, so it is rendered here and sent as a
-93-byte `L` frame per board, after the `K`, so paint lands on top of the
+93-byte `L` frame per board, after the `Y`, so paint lands on top of the
 generated base.
 
-`colorgenFrame` in `src/lib/colorMaps.ts` is the one place that folds a generator
-into wire bytes, taking its matrix and anchor from the pitch generator. Changing
-the pitch layout or anchor therefore re-pushes colours as well as tuning. It returns `null` for a palette longer than the eight entries the
-frame carries, and `pushColors()` then falls back to `L` frames. Because only the
-second case needs the host at all, a change of grid re-pushes colours *only* when
+`colourFrame` in `src/lib/colorMaps.ts` is the one place that folds a colour
+scheme into wire bytes. The `Y` frame starts with the same geometry as `X` —
+tuning, MOS, key and step vectors, anchor — so changing the tuning, layout or
+anchor re-pushes colours as well as pitch. It returns `null` for more than eight
+rows or partitions, a partition wider than 255, or a brightness outside 1–100%,
+and `pushColors()` then falls back to `L` frames. Because only that case needs
+the host at all, a change of grid re-pushes colours *only* when
 `colorsAreSelfSufficient()` is false.
 
 **The boards reflecting the app is an invariant, not a chore.** One effect in
@@ -298,26 +303,28 @@ shows a live board count.
 
 ## Cross-checks
 
-Five checks, because the pitch, colour and Scala pipelines each span two languages and a
-wire format:
+Four checks, because the pitch, colour and Scala pipelines each span two
+languages and a wire format:
 
 | Command | What it proves |
 |---------|----------------|
 | `npm run check` | `svelte-check`: types across the app |
-| `npm run check:tuning` | the app's pitch maths against meantonal — golden 31-EDO regression, the anchor convention, wire-frame encoding, validation, and the 12-TET self-check (every bend exactly 8192). 13,006 assertions |
-| `npm run check:firmware` | extracts `pitch_for_xy` **verbatim** from `../Core/Src/main.c`, compiles it with clang, and diffs it against the app over nine tunings × three layouts × six concert-pitch offsets × a four-board grid — 20,088 cases, plus the byte-identical-default claim on 124 keys |
-| `npm run check:scala` | extracts `mapped_for_xy` and its helpers **verbatim** from `../Core/Src/main.c`, compiles them with clang, and checks every key of a four-board grid gets the channel and note the app expects over EDOs 5 to 72, three layouts, six rotations and two anchors — 44,640 keys — plus four validation cases |
-| `npm run check:colors` | the same treatment for `colorgen_for_xy`, diffed against the app's real `generateColorAt` (no JS mirror needed) over 2,088 generators × a four-board grid — accidental rows plain, symmetric and wrapped to EDOs from 5 to 90, the piano scheme, partition schemes and landmark tints, 258,912 cases — plus the byte-identical-boot-pattern claim and twenty-two validation cases |
+| `npm run check:tuning` | that Xentonal, which computes, says what meantonal, which names, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation, the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping and Scala files. 22,401 assertions |
+| `npm run check:firmware` | compiles `../Core/Src/xtmap.c` and `xentonal.h` **untouched** into a host program, feeds it the app's own `X` and `Y` frames — every offered tuning, three layouts, six rotations, three anchors and concert pitches, two bend ranges, nine colour schemes — and requires every key to agree **bit for bit**: the float32 cents, the note, the bend and the colour. 1,856,250 keys of pitch and 3,004,155 of colour, plus the board's built-in defaults byte for byte against the app's default preset |
+| `npm run check:scala` | extracts `mapped_for_xy` and its helpers **verbatim** from `../Core/Src/main.c`, compiles them with clang, and checks every key of a four-board grid gets the channel and note the app expects over EDOs 7 to 72, three layouts, six rotations and two anchors — 40,176 keys — plus four validation cases |
 
 The 12-TET case is the one to keep: at a 700¢ fifth a wrong coefficient would not
 collapse to equal temperament, a wrong anchor would disagree with meantonal's own
 `midi` accessor, and any rounding bias would show as a bend off 8192.
 
-The two Python scripts locate the firmware as `../Core/Src/main.c`, relative to
-this directory. They are the only automated check on the firmware's arithmetic,
-and they run from here rather than from the firmware side because the reference
-they diff against is this app's live code — `generateColorAt` and `colorgenFrame`
-imported directly, not transcribed.
+`check:firmware` is exact rather than within a tolerance because both sides run
+the same library in float32, in the same order, with no fused multiply-adds
+(`-ffp-contract=off` here, a pragma in `xtmap.c` on the board). A difference in
+the last bit of one key's cents is a failure. The scripts locate the firmware
+relative to this directory, and run from here rather than from the firmware side
+because what they compare against is this app's live code, imported directly,
+not transcribed. The firmware's own host test, `../tools/test_xtmap.c`, checks
+`xtmap.c` against the meantone maps it replaced.
 
 **One duplication nothing checks:** `LED_FOR_SENSOR` in `src/lib/layout.ts` and
 `led_for_sensor[]` in `../Core/Src/main.c` are the same physical fact, traced
@@ -331,8 +338,9 @@ keys in the wrong places rather than an error.
 |---|---|
 | `src/lib/serial.ts` | Web Serial transport, frame parsing, resync |
 | `src/lib/engine.ts` | frame ingestion, per-key stats, press capture |
-| `src/lib/tuning.ts` | pitch via meantonal, layout bases, note names, `pitchFrame` (`P`) |
-| `src/lib/colorMaps.ts` | colour semantics, `generateColorAt`, `colorgenFrame` (`K`) |
+| `src/lib/tuning.ts` | tunings and layouts in meantone terms, note names, the Xentonal geometry (`xtGeometry`), each key's pitch (`keyCents`, `keyMidi`), `pitchFrame` (`X`) |
+| `src/lib/colorMaps.ts` | colour semantics, `generateColorAt`, `colourFrame` (`Y`) |
+| `src/lib/xentonal/` | Xentonal's TypeScript port, copied in by `../tools/sync-xentonal.sh`; not edited here |
 | `src/lib/autoColors.ts` | colours worked out from the width of the fifth |
 | `src/lib/presets.svelte.ts` | the preset document, persistence, push orchestration, version gates |
 | `src/lib/mesh.svelte.ts` | `T`/`MESH` parsing, the grid model |
@@ -350,9 +358,9 @@ It was extracted once, in `3db6f26`, and the split was reverted. Two reasons:
 1. **The work is genuinely joint.** Of the eight commits that had ever touched
    the companion, six also touched firmware source — and the two that didn't were
    still one side of a conversation with it.
-2. **It broke the cross-checks**, which read the firmware's `main.c` from a
-   relative path, and which are the only automated test of firmware correctness
-   that exists.
+2. **It broke the cross-checks**, which read the firmware's source from a
+   relative path, and which are the main automated test of firmware
+   correctness.
 
 The runtime decoupling is real and stays: the version gates above exist precisely
 because a board in the field may be older than the app driving it. That is a

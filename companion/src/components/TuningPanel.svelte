@@ -11,14 +11,14 @@
   // tuning is what makes those intervals a size.
 
   import {
-    SELECTABLE_EDOS, FIFTH_MIN, FIFTH_MAX, DEFAULT_REFERENCE,
+    SELECTABLE_EDOS, FIFTH_MIN, FIFTH_LARGEST, DEFAULT_REFERENCE,
     REFERENCE_HZ_MIN, REFERENCE_HZ_MAX,
     fifthCents, tuningError, tuningWarning, effectiveEdo, referenceOf, referenceError,
     referenceOffsetCents,
     type Tuning,
   } from "../lib/tuning";
   import {
-    activePreset, updatePitchGenerator, referenceIsIgnored, PITCH_REFERENCE_FW,
+    activePreset, updatePitchGenerator,
   } from "../lib/presets.svelte";
   import { ui } from "../lib/ui.svelte";
   import FifthRuler from "./FifthRuler.svelte";
@@ -66,7 +66,7 @@
   }
 
   function setFifth(cents: number) {
-    setTuning({ kind: "fifth", cents: Math.min(FIFTH_MAX, Math.max(FIFTH_MIN, cents)) });
+    setTuning({ kind: "fifth", cents: Math.min(FIFTH_LARGEST, Math.max(FIFTH_MIN, cents)) });
   }
 
   function commitCents(raw: string) {
@@ -169,7 +169,7 @@
         type="number"
         step="0.001"
         min={FIFTH_MIN.toFixed(3)}
-        max={FIFTH_MAX}
+        max={FIFTH_LARGEST}
         bind:value={centsDraft}
         onchange={() => commitCents(centsDraft)}
       />
@@ -224,14 +224,6 @@
   {#if refError}
     <p class="note" style="border-color: var(--crit); color: var(--crit)">
       {refError} Until it is fixed, C4 = 261.63 Hz is used.
-    </p>
-  {:else if referenceIsIgnored()}
-    <p class="note" style="border-color: var(--warn); color: var(--text-dim)">
-      This firmware (<span class="mono">{ui.fwVersion ?? "unknown"}</span>) can't be given a concert
-      pitch, so the board sounds
-      <b class="mono" style="color: var(--text)">{Math.abs(refOffset).toFixed(1)}¢</b>
-      {refOffset > 0 ? "flat" : "sharp"} of what is shown here. Update to
-      <b style="color: var(--text)">{PITCH_REFERENCE_FW.join(".")}</b> or newer.
     </p>
   {/if}
 </section>

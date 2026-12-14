@@ -1,15 +1,17 @@
-// Checks the pitch pipeline against meantonal and against the firmware's
-// integer arithmetic. Run with `npm run check:tuning`.
+// Checks the pitch and colour pipeline. Run with `npm run check:tuning`.
 //
 // Node 24 strips TypeScript types natively, so this imports src/lib/tuning.ts
 // directly rather than needing a build step or a test runner.
 //
-// The point of this script is the one thing the app cannot check at runtime:
-// that the 17 bytes of the `P` frame mean the same pitches to the companion
-// (which asks meantonal) and to the firmware (which does int32 millicents). The
-// mirror of the firmware path below is the ONLY copy of that arithmetic outside
-// Core/Src/main.c, and it belongs here rather than in src/ — see the comment on
-// `midiFor` in tuning.ts.
+// The app speaks meantone (note names, the chain of fifths, three layouts) and
+// computes with Xentonal. The point of this script is that the two say the same
+// thing: every key's pitch, worked out by Xentonal in float32 the way the board
+// does, is checked against the plain meantone formula in float64,
+//
+//   cents(w, h) = fifth·(2w − 5h) + 1200·(3h − w)
+//
+// from meantonal's own (w, h) for that key. scripts/check-firmware-xt.mjs then
+// holds the board to the app, bit for bit.
 
 import { Pitch, SPN } from "meantonal";
 import {
@@ -18,15 +20,21 @@ import {
   anchorVec,
   fifthCents,
   generatePitchAt,
-  midiFor,
+  keyCents,
+  keyMidi,
   noteName,
   pitchAt,
   pitchFrame,
   tuningError,
   tuningWarning,
-  matchToleranceCents,
   bendLsbCents,
+  centsFromBend,
   defaultPitchMap,
+  referenceOf,
+  referenceOffsetCents,
+  referenceCents,
+  xtGeometry,
+  xtPitch,
   FIFTH_MIN,
   FIFTH_MAX,
   MPE_BEND_SEMITONES,
@@ -48,36 +56,28 @@ function section(name) {
   console.log(`\n${name}`);
 }
 
-// --- the firmware's arithmetic, mirrored for comparison only ----------------
+// --- the meantone formula, and the old firmware's integers ---------------------
 
-/** C truncates toward zero; the firmware rounds to nearest (main.c div_round). */
+/** C truncates toward zero; the firmware before 0.14.0 rounded to nearest. */
 function divRound(num, den) {
   return num >= 0
     ? Math.floor((num + Math.floor(den / 2)) / den)
     : -Math.floor((-num + Math.floor(den / 2)) / den);
 }
 
-/** What pitch_for_xy() will compute, given the bytes of a `P` frame. */
-function firmwarePitch(frame, x, y, bendSemitones = MPE_BEND_SEMITONES) {
-  const dv = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
-  const fifthMilli = dv.getInt32(1, true);
-  const m00 = dv.getInt16(5, true);
-  const m01 = dv.getInt16(7, true);
-  const m10 = dv.getInt16(9, true);
-  const m11 = dv.getInt16(11, true);
-  const aw = dv.getInt16(13, true);
-  const ah = dv.getInt16(15, true);
-
-  const w = m00 * x + m01 * y + aw;
-  const h = m10 * x + m11 * y + ah;
-  // A 'Q' frame carries a concert-pitch offset after the anchor; a 'P' has none.
-  const offset = frame.byteLength >= 21 ? dv.getInt32(17, true) : 0;
-  const cm = fifthMilli * (2 * w - 5 * h) + 1200000 * (3 * h - w) + offset;
-  const note = divRound(cm, 100000);
-  const rem = cm - note * 100000;
-  const bend = 8192 + divRound(rem * 8192, bendSemitones * 100 * 1000);
-  return { note, bend, cm, w, h };
+/**
+ * Cents above MIDI note 0 that a key should sound, in float64 from meantonal's
+ * (w, h) for it and the width of the fifth: the meantone formula, plus the
+ * concert-pitch shift. Nothing here goes through Xentonal.
+ */
+function meantoneCents(g, x, y) {
+  const p = generatePitchAt(g, x, y);
+  const f = fifthCents(g.tuning);
+  return f * (2 * p.w - 5 * p.h) + 1200 * (3 * p.h - p.w) + referenceOffsetCents(g.tuning, referenceOf(g));
 }
+
+/** A MIDI note and bend as one pitch in cents, for comparing across a note boundary. */
+const midiAsCents = (m, bendSemitones = MPE_BEND_SEMITONES) => m.note * 100 + centsFromBend(m.bend, bendSemitones);
 
 /** Every key of a `boards`-wide horizontal chain, in absolute coordinates. */
 function gridCoords(boards = 1) {
@@ -115,7 +115,7 @@ section("1. golden: 31-EDO output is unchanged from the pre-change code");
       const legacy = pitchAt(LAYOUTS[id], x, y); // the untouched original path
       ok(p.w === legacy.w && p.h === legacy.h, `${id} pitch vector at ${x},${y}`,
          `got (${p.w},${p.h}) want (${legacy.w},${legacy.h})`);
-      const got = midiFor(p, { kind: "edo", edo: 31 });
+      const got = keyMidi(m.generator, x, y); // the default tuning is 31-EDO
       const want = oldMidi(p);
       ok(got.note === want.note, `${id} note at ${x},${y}`, `${got.note} vs ${want.note}`);
       ok(Math.abs(got.bend - want.bend) <= 1, `${id} bend at ${x},${y}`,
@@ -155,41 +155,40 @@ section("2. anchor: SPN note on a key reproduces the compiled-in anchors");
 
 // --- 3. matrix extraction into the wire frame ------------------------------
 
-section("3. wire frame: matrix fields are read and signed correctly");
+section("3. the X frame: the default preset, field by field");
 {
-  const read = (id) => {
-    const f = pitchFrame(pitchMapFor({ layout: id }));
-    const dv = new DataView(f.buffer);
-    return [dv.getInt16(5, true), dv.getInt16(7, true), dv.getInt16(9, true), dv.getInt16(11, true)];
-  };
-  ok(String(read("bosanquet")) === "1,0,0,1", "Bosanquet matrix is identity", String(read("bosanquet")));
-  ok(String(read("wicki-hayden")) === "1,-2,0,-1", "Wicki-Hayden matrix is (1,-2,0,-1)",
-     String(read("wicki-hayden")));
-  ok(String(read("harmonic-table")) === "2,-1,0,-1", "Harmonic Table matrix is (2,-1,0,-1)",
-     String(read("harmonic-table")));
-  // The three hex directions are a major third, a fifth and a minor third.
-  {
-    const g = pitchMapFor({ layout: "harmonic-table" }).generator;
-    const step = (dx, dy) => {
-      const a = generatePitchAt(g, 3, 3), b = generatePitchAt(g, 3 + dx, 3 + dy);
-      return `${b.w - a.w},${b.h - a.h}`;
-    };
-    ok(step(1, 0) === "2,0", "Harmonic Table +x is a major third", step(1, 0));
-    ok(step(1, -1) === "3,1", "Harmonic Table up-right is a fifth", step(1, -1));
-    ok(step(0, -1) === "1,1", "Harmonic Table up-left is a minor third", step(0, -1));
-  }
   const f = pitchFrame(defaultPitchMap());
-  ok(f.length === 17, "frame is 17 bytes", String(f.length));
-  ok(f[0] === 0x50, "frame starts with 'P'");
-  ok(new DataView(f.buffer).getInt32(1, true) === 696774, "31-EDO fifth is 696774 millicents",
-     String(new DataView(f.buffer).getInt32(1, true)));
+  const dv = new DataView(f.buffer);
+  ok(f.length === 43 && f[0] === 0x58, "'X' and 42 bytes", String(f.length));
+  ok(dv.getUint16(1, true) === 31 && dv.getUint16(3, true) === 18, "tuning 18\\31: the fifth is 18 steps of 31");
+  ok(dv.getFloat32(5, true) === 1200, "period 1200¢");
+  ok(dv.getFloat32(9, true) === Math.fround(18 * 1200 / 31), "generator: the 31-EDO fifth, in float32");
+  ok(dv.getUint8(13) === 4 && dv.getUint8(14) === 0, "depth 4, the seven-note diatonic, then a zero byte");
+  const i16 = (k) => dv.getInt16(15 + 2 * k, true);
+  ok([0, 1, 2, 3].map(i16).join() === "1,0,0,1", "K is the identity: keys are grid coordinates");
+  ok([8, 9].map(i16).join() === "3,3", "the anchor key is the centre, (3, 3)");
+  const d4 = xtPitch(SPN.toPitch("D4"));
+  ok(i16(10) === d4.p && i16(11) === d4.g && d4.p === -2 && d4.g === 3,
+     "the anchor pitch is D4: (p, g) = (−2, 3) from F4, three fifths up and two octaves down", `${i16(10)},${i16(11)}`);
+  ok(dv.getFloat32(39, true) === Math.fround(7200 - 18 * 1200 / 31),
+     "reference: F4 at C4 = 261.63 Hz is 7200¢ less a fifth above MIDI note 0");
+
+  // The harmonic table's three hex directions are a major third, a fifth and a minor third.
+  const g = pitchMapFor({ layout: "harmonic-table" }).generator;
+  const step = (dx, dy) => {
+    const a = generatePitchAt(g, 3, 3), b = generatePitchAt(g, 3 + dx, 3 + dy);
+    return `${b.w - a.w},${b.h - a.h}`;
+  };
+  ok(step(1, 0) === "2,0", "Harmonic Table +x is a major third", step(1, 0));
+  ok(step(1, -1) === "3,1", "Harmonic Table up-right is a fifth", step(1, -1));
+  ok(step(0, -1) === "1,1", "Harmonic Table up-left is a minor third", step(0, -1));
 }
 
 // --- 4. byte-identical to today's firmware at the 31-EDO default -----------
 
-section("4. the default frame reproduces today's firmware output exactly");
+section("4. the default preset plays what the board played before Xentonal");
 {
-  // What Core/Src/main.c computes today, before this change:
+  // What Core/Src/main.c computed before Xentonal, from its compiled-in defaults:
   //   w = x + 23 ; h = y + 7 ; step = 5w + 3h
   //   note = div_round(step·12, 31)
   //   bend = 8192 + div_round((step·1200 − note·100·31)·8192, 4800·31)
@@ -200,61 +199,60 @@ section("4. the default frame reproduces today's firmware output exactly");
     const off31 = step * 1200 - note * 100 * 31;
     return { note, bend: 8192 + divRound(off31 * 8192, 4800 * 31) };
   };
-  const frame = pitchFrame(defaultPitchMap());
-  for (const [x, y] of gridCoords(1)) {
-    const got = firmwarePitch(frame, x, y);
+  // The two round in different places (integers then, float32 now), so a bend
+  // may differ by its last step.
+  const g = defaultPitchMap().generator;
+  for (const [x, y] of gridCoords(4)) {
+    const got = keyMidi(g, x, y);
     const want = todayFirmware(x, y);
-    ok(got.note === want.note && got.bend === want.bend,
-       `key ${x},${y} unchanged`, `got ${got.note}/${got.bend} want ${want.note}/${want.bend}`);
+    ok(got !== null && got.note === want.note && Math.abs(got.bend - want.bend) <= 1,
+       `key ${x},${y} unchanged`, `got ${got?.note}/${got?.bend} want ${want.note}/${want.bend}`);
   }
 }
 
 // --- 5. app and firmware agree across tunings, layouts and a 4-board grid ---
 
-section("5. app (meantonal) vs firmware (int32) across tunings and layouts");
+section("5. Xentonal (float32) vs the meantone formula (float64) across tunings and layouts");
 {
-  const TOLERANCE_CENTS = matchToleranceCents(); // the MidiMonitor's match tolerance
-  let worstCents = 0;
-  let worstCm = 0;
+  let worstCents = 0, worstMidi = 0, silent = 0;
   const tunings = [
     { kind: "edo", edo: 12 }, { kind: "edo", edo: 19 }, { kind: "edo", edo: 31 },
     { kind: "edo", edo: 41 }, { kind: "edo", edo: 53 }, { kind: "edo", edo: 72 },
     { kind: "fifth", cents: 696.578 },        // 1/4-comma meantone
-    { kind: "fifth", cents: FIFTH_MIN },      // both endpoints of the legal range
-    { kind: "fifth", cents: FIFTH_MAX },
+    { kind: "fifth", cents: FIFTH_MIN },      // both ends of the legal range
+    { kind: "fifth", cents: FIFTH_MAX - 0.01 },
   ];
   for (const tuning of tunings) {
     ok(tuningError(tuning) === null, `tuning ${JSON.stringify(tuning)} is accepted`,
        String(tuningError(tuning)));
     for (const id of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
-      const m = pitchMapFor({ layout: id, tuning });
-      const frame = pitchFrame(m);
-      for (const [x, y] of gridCoords(4)) {
-        const p = generatePitchAt(m.generator, x, y);
-        const app = midiFor(p, tuning);
-        const fw = firmwarePitch(frame, x, y);
-        worstCm = Math.max(worstCm, Math.abs(fw.cm));
-        // The firmware must place the key on the same pitch vector.
-        ok(fw.w === p.w && fw.h === p.h, `${id}: firmware vector at ${x},${y}`,
-           `got (${fw.w},${fw.h}) want (${p.w},${p.h})`);
-        if (app.note < 0 || app.note > 127) continue; // out of MIDI range, firmware drops it
-        ok(app.note === fw.note, `${id} ${JSON.stringify(tuning)} note at ${x},${y}`,
-           `app ${app.note} vs fw ${fw.note}`);
-        const dCents = (app.bend - fw.bend) * (4800 / 8192);
-        worstCents = Math.max(worstCents, Math.abs(dCents));
-        ok(Math.abs(dCents) < TOLERANCE_CENTS,
-           `${id} ${JSON.stringify(tuning)} bend at ${x},${y}`, `${dCents.toFixed(4)}¢ apart`);
+      for (const rotation of [0, 1, 4]) {
+        const g = pitchMapFor({ layout: id, tuning, rotation });
+        for (const [x, y] of gridCoords(4)) {
+          const want = meantoneCents(g.generator, x, y);
+          const got = keyCents(g.generator, x, y);
+          const d = Math.abs(got - want);
+          worstCents = Math.max(worstCents, d);
+          ok(d < 0.01, `${id} r${rotation} ${JSON.stringify(tuning)} cents at ${x},${y}`,
+             `${got} vs ${want}`);
+          const m = keyMidi(g.generator, x, y);
+          if (m === null) {
+            silent++;
+            ok(want < -49.9 || want > 12749.9, `${id} ${JSON.stringify(tuning)}: ${x},${y} silent only out of range`,
+               String(want));
+            continue;
+          }
+          // Note and bend, read back as one pitch: within half a bend step.
+          const dm = Math.abs(midiAsCents(m) - want);
+          worstMidi = Math.max(worstMidi, dm);
+          ok(dm <= bendLsbCents() / 2 + 0.01, `${id} ${JSON.stringify(tuning)} note+bend at ${x},${y}`,
+             `${dm.toFixed(4)}¢ off`);
+        }
       }
     }
   }
-  console.log(
-    `  worst app/firmware disagreement: ${worstCents.toFixed(4)}¢ ` +
-      `(tolerance ${TOLERANCE_CENTS.toFixed(4)}¢, one bend LSB is ${bendLsbCents().toFixed(4)}¢)`,
-  );
-  ok(worstCents <= bendLsbCents() + 1e-9, "disagreement never exceeds one bend LSB",
-     `${worstCents.toFixed(4)}¢`);
-  console.log(`  worst |millicents|: ${worstCm.toExponential(2)} (int32 limit 2.15e+9)`);
-  ok(worstCm < 2147483647 / 4, "int32 has 4x headroom over a 4-board grid");
+  console.log(`  worst cents ${worstCents.toFixed(5)}¢, worst note+bend ${worstMidi.toFixed(4)}¢ ` +
+              `(one bend step is ${bendLsbCents().toFixed(4)}¢); ${silent} keys out of MIDI's range`);
 }
 
 // --- 6. the 12-TET self-check ----------------------------------------------
@@ -269,17 +267,12 @@ section("6. 12-TET self-check: whole notes, centred bends");
   const tuning = { kind: "fifth", cents: 700 };
   for (const id of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
     const m = pitchMapFor({ layout: id, tuning });
-    const frame = pitchFrame(m);
     for (const [x, y] of gridCoords(4)) {
       const p = generatePitchAt(m.generator, x, y);
-      const app = midiFor(p, tuning);
-      const fw = firmwarePitch(frame, x, y);
-      ok(app.note === p.midi, `${id} app note == Pitch.midi at ${x},${y}`,
-         `${app.note} vs ${p.midi}`);
-      ok(app.bend === 8192, `${id} app bend centred at ${x},${y}`, String(app.bend));
-      ok(fw.bend === 8192, `${id} firmware bend centred at ${x},${y}`, String(fw.bend));
-      ok(fw.note === p.midi, `${id} firmware note == Pitch.midi at ${x},${y}`,
-         `${fw.note} vs ${p.midi}`);
+      const got = keyMidi(m.generator, x, y);
+      if (p.midi < 0 || p.midi > 127) { ok(got === null, `${id}: ${x},${y} out of range is silent`); continue; }
+      ok(got?.note === p.midi, `${id} note == Pitch.midi at ${x},${y}`, `${got?.note} vs ${p.midi}`);
+      ok(got?.bend === 8192, `${id} bend centred at ${x},${y}`, String(got?.bend));
     }
   }
 }
@@ -292,12 +285,14 @@ section("7. validation: rejected EDOs, flagged degenerate tunings");
     ok(tuningError({ kind: "edo", edo }) !== null, `${edo}-EDO is rejected`);
     ok(!VALID_EDOS.includes(edo), `${edo}-EDO is absent from VALID_EDOS`);
   }
-  for (const edo of [5, 7, 12, 19, 31, 41, 53, 72]) {
+  for (const edo of [7, 12, 19, 31, 41, 53, 72]) {
     ok(tuningError({ kind: "edo", edo }) === null, `${edo}-EDO is accepted`);
   }
+  // A 720¢ fifth makes the diatonic semitone vanish: five equal whole tones,
+  // with no seven-note scale for Xentonal to build the layout on.
   for (const edo of [5, 10, 15, 20, 25, 30]) {
-    ok(/vanishes/.test(tuningWarning({ kind: "edo", edo }) ?? ""),
-       `${edo}-EDO warns that the semitone vanishes`, String(tuningWarning({ kind: "edo", edo })));
+    ok(tuningError({ kind: "edo", edo }) !== null && !VALID_EDOS.includes(edo),
+       `${edo}-EDO (a 720¢ fifth) is rejected`);
   }
   for (const edo of [7, 14, 21, 28, 35]) {
     ok(/same width/.test(tuningWarning({ kind: "edo", edo }) ?? ""),
@@ -308,29 +303,37 @@ section("7. validation: rejected EDOs, flagged degenerate tunings");
   }
   ok(tuningError({ kind: "fifth", cents: 684 }) !== null, "a 684¢ fifth is rejected");
   ok(tuningError({ kind: "fifth", cents: 721 }) !== null, "a 721¢ fifth is rejected");
+  ok(tuningError({ kind: "fifth", cents: 720 }) !== null, "…and so is exactly 720¢");
+  ok(tuningError({ kind: "fifth", cents: 719.99 }) === null, "…but not 719.99¢, the widest the controls offer");
+  ok(tuningError({ kind: "fifth", cents: 719.999 }) !== null,
+     "…and 719.999¢ is, as its semitone is past what Xentonal's float32 can resolve");
   ok(tuningError({ kind: "fifth", cents: NaN }) !== null, "NaN is rejected");
   ok(tuningError({ kind: "edo", edo: 31.5 }) !== null, "a fractional EDO is rejected");
   // Anything tuningError accepts, meantonal must accept too.
   // The selectable list drops EDOs whose fifth cannot reach all their steps.
   {
     const { SELECTABLE_EDOS, effectiveEdo } = await import("../src/lib/tuning.ts");
-    for (const edo of [24, 36, 48, 72, 10, 14, 34, 38]) {
+    for (const edo of [24, 36, 48, 72, 14, 34, 38]) {
       ok(!SELECTABLE_EDOS.includes(edo) && VALID_EDOS.includes(edo),
          `${edo}-EDO is not offered, but still loads`);
     }
     ok(effectiveEdo(24) === 12 && effectiveEdo(72) === 12 && effectiveEdo(34) === 17 &&
-       effectiveEdo(10) === 5, "…because they play as 12, 12, 17 and 5");
-    for (const edo of [5, 7, 12, 17, 19, 22, 31, 43, 50, 53, 55]) {
+       effectiveEdo(14) === 7, "…because they play as 12, 12, 17 and 7");
+    for (const edo of [7, 12, 17, 19, 22, 31, 43, 50, 53, 55]) {
       ok(SELECTABLE_EDOS.includes(edo), `${edo}-EDO is offered`);
     }
     ok(SELECTABLE_EDOS.every((e) => SELECTABLE_EDOS.every((m) => m >= e || e % m !== 0 ||
        effectiveEdo(e) === e)), "every offered EDO reaches all of its own steps");
   }
 
+  // Anything tuningError accepts, Xentonal can lay out.
   for (const edo of VALID_EDOS) {
-    let threw = false;
-    try { midiFor(SPN.toPitch("C4"), { kind: "edo", edo }); } catch { threw = true; }
-    ok(!threw, `meantonal accepts ${edo}-EDO`);
+    const g = pitchMapFor({ tuning: { kind: "edo", edo } }).generator;
+    ok(xtGeometry(g) !== null && pitchFrame({ generator: g }) !== null, `Xentonal lays out ${edo}-EDO`);
+  }
+  for (const cents of [FIFTH_MIN, 690, 696.578, 700, 705, 719.99]) {
+    const g = pitchMapFor({ tuning: { kind: "fifth", cents } }).generator;
+    ok(xtGeometry(g) !== null, `Xentonal lays out a ${cents}¢ fifth`);
   }
 }
 
@@ -341,34 +344,39 @@ section("8. the cents form buys something no EDO can: a pure 5:4");
   const tuning = { kind: "fifth", cents: 696.5784285 }; // 1/4-comma meantone
   const c4 = SPN.toPitch("C4");
   const e4 = SPN.toPitch("E4");
-  const { tuningMap } = await import("../src/lib/tuning.ts");
-  const T = tuningMap(tuning);
-  const ratio = T.toHz(e4) / T.toHz(c4);
+  const { hzAt } = await import("../src/lib/tuning.ts");
+  const ratio = hzAt(tuning, e4) / hzAt(tuning, c4);
   ok(Math.abs(ratio - 1.25) < 1e-6, "E4/C4 is exactly 5:4", `got ${ratio.toFixed(9)}`);
+  // And on the keys, through the float32 path the board uses: under Bosanquet
+  // two whole tones up is two keys to the right.
+  const g = pitchMapFor({ tuning }).generator;
+  const third = keyCents(g, 5, 3) - keyCents(g, 3, 3);
+  ok(Math.abs(third - 1200 * Math.log2(1.25)) < 0.002, "…and two keys a major third apart sound it",
+     `${third.toFixed(4)}¢`);
 }
 
-// --- 9. overrides are tuning-independent and win over the generator --------
+// --- 9. Xentonal's diatonic is meantone's ------------------------------------
 
-section("9. overrides: layered on, never materialised");
+section("9. Xentonal's scale is the diatonic: seven notes, and the same note on every key");
 {
-  const { pitchOn, isOverridden } = await import("../src/lib/tuning.ts");
-  const m = defaultPitchMap();
-  const target = SPN.toPitch("G#5");
-  m.overrides["3,3"] = { w: target.w, h: target.h };
-  ok(isOverridden(m, 3, 3), "the overridden key reports as overridden");
-  ok(!isOverridden(m, 4, 3), "a neighbour does not");
-  const got = pitchOn(m, 3, 3);
-  ok(got.w === target.w && got.h === target.h, "override wins over the generator",
-     noteName(got));
-  // Changing the tuning must not move an override.
-  m.generator = { ...m.generator, tuning: { kind: "edo", edo: 19 } };
-  const after = pitchOn(m, 3, 3);
-  ok(after.w === target.w && after.h === target.h, "override survives a tuning change");
-  // A coordinate no board has occupied yet still resolves — the lazy property.
-  const far = pitchOn(m, 500, -200);
-  ok(Number.isFinite(far.w) && Number.isFinite(far.h),
-     "an unseen coordinate still resolves", `(${far.w},${far.h})`);
-  ok(m.generator !== undefined, "the generator is never removed");
+  for (const tuning of [{ kind: "edo", edo: 12 }, { kind: "edo", edo: 31 }, { kind: "fifth", cents: 696.578 }, { kind: "edo", edo: 7 }]) {
+    for (const id of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
+      const g = pitchMapFor({ layout: id, tuning }).generator;
+      const geo = xtGeometry(g);
+      ok(geo !== null && geo.mos.notes === 7, `${id} ${JSON.stringify(tuning)}: a seven-note MOS`);
+      if (!geo) continue;
+      // The key's pitch as Xentonal places it, against meantonal's pitch for the
+      // key converted on its own: the same note, so the same cents.
+      let same = true;
+      for (const [x, y] of gridCoords(4)) {
+        const c = geo.layout.cents({ x, y }, geo.tuning);
+        const want = xtPitch(generatePitchAt(g, x, y)).cents(geo.tuning);
+        if (c === null || Math.abs(c - want) > 1e-9) same = false;
+      }
+      ok(same, `${id} ${JSON.stringify(tuning)}: Xentonal puts meantonal's note on every key`);
+    }
+  }
+  ok(referenceCents({ kind: "edo", edo: 12 }) === 6500, "in 12-TET, F4 is MIDI note 65 exactly");
 }
 
 // --- 10. colour partitions --------------------------------------------------
@@ -377,7 +385,7 @@ section("10. colour partitions: accidental rows are a special case; 7 + 5 repeat
 {
   const {
     defaultGenerator, generateColorAt, partitionsFromAccidentals, partitionIndexAt,
-    asAccidentalScheme, colorgenFrame, fifthsOf, fifthsName,
+    colourFrame, fifthsOf, fifthsName,
   } = await import("../src/lib/colorMaps.ts");
 
   ok(fifthsOf(SPN.toPitch("F4")) === 0 && fifthsOf(SPN.toPitch("F#4")) === 7 &&
@@ -386,7 +394,7 @@ section("10. colour partitions: accidental rows are a special case; 7 + 5 repeat
      fifthsName(-1) === "B♭", "fifths positions are named correctly");
 
   // Saying the accidental scheme as partitions must not move a single colour,
-  // and must still be something the firmware's frame can carry, byte for byte.
+  // and must still be something one frame can carry.
   for (const startAccidental of [-2, 0, 1, -7]) {
     for (const palette of [["#fa1414"], ["#fa1414", "#32fa32"], defaultGenerator().palette]) {
       const acc = { ...defaultGenerator(), palette, startAccidental, lightenCDE: true };
@@ -398,16 +406,8 @@ section("10. colour partitions: accidental rows are a special case; 7 + 5 repeat
           if (generateColorAt(acc, g, x, y) !== generateColorAt(part, g, x, y)) same = false;
         }
         ok(same, `partitions of 7 colour like accidentals (${id}, start ${startAccidental}, ${palette.length} rows)`);
-        // The start accidental may differ by a whole number of palettes, which
-        // changes nothing on any key, so compare what the board would draw.
-        const back = asAccidentalScheme(part);
-        const viaFrame = { ...acc, ...back };
-        let frameSame = back !== null;
-        for (const [x, y] of gridCoords(4)) {
-          if (back && generateColorAt(viaFrame, g, x, y) !== generateColorAt(acc, g, x, y)) frameSame = false;
-        }
-        ok(frameSame && colorgenFrame(part, g) !== null,
-           `…and still fit the firmware's frame (${id}, start ${startAccidental})`);
+        ok(colourFrame(part, g) !== null && colourFrame(acc, g) !== null,
+           `…and both fit a Y frame (${id}, start ${startAccidental})`);
       }
     }
   }
@@ -424,23 +424,22 @@ section("10. colour partitions: accidental rows are a special case; 7 + 5 repeat
   ok(at("E#4") === 0 && at("B#4") === 0, "7 + 5: E♯ and B♯ wrap round to the naturals' colour");
   ok(["Bb4", "Eb4", "Ab4", "Db4", "Gb4"].every((n) => at(n) === 1), "7 + 5: the five flats share the sharps' colour");
   ok(at("Cb4") === 0, "7 + 5: C♭ wraps round to the naturals' colour");
-  ok(asAccidentalScheme(sevenFive) === null &&
-     colorgenFrame(sevenFive, defaultPitchMap().generator) === null,
-     "7 + 5 is not an accidental scheme, so older firmware gets no parameter frame");
   {
-    const f = colorgenFrame(sevenFive, defaultPitchMap().generator, { partitions: true, lighten: false });
-    ok(f !== null && f.length === 41 && f[14] === 0x82 && f[13] === 0 &&
-       f[17 + 18] === 7 && f[17 + 19] === 5,
-       "…but firmware with partitions gets one: 0x80|2, origin 0, widths 7 and 5");
-    const seven = { ...sevenFive, partitions: Array.from({ length: 7 }, () => ({ width: 3, color: "#010101" })) };
-    ok(colorgenFrame(seven, defaultPitchMap().generator, { partitions: true, lighten: true }) === null,
-       "seven partitions do not fit the frame");
+    // The scheme half of the Y frame starts at byte 39 (Core/Inc/xtmap.h).
+    const f = colourFrame(sevenFive, defaultPitchMap().generator);
+    const dv = f && new DataView(f.buffer);
+    ok(f !== null && f.length === 87 && f[0] === 0x59 && f[39] === 1 && f[41] === 2 &&
+       dv.getInt16(43, true) === 0 && f[79] === 7 && f[80] === 5 && f[81] === 0,
+       "7 + 5 goes as 'Y': partitions, two of them from F, widths 7 and 5");
+    const many = (n) => ({ ...sevenFive, partitions: Array.from({ length: n }, () => ({ width: 3, color: "#010101" })) });
+    ok(colourFrame(many(8), defaultPitchMap().generator) !== null &&
+       colourFrame(many(9), defaultPitchMap().generator) === null,
+       "eight partitions fit the frame, nine do not");
   }
 
-  // The landmark tint picks the command: 'G' carries any letters and amount,
-  // 'K' only "off" or "C D E by 35%".
+  // The landmark tint: a set of letters and how far toward white.
   {
-    const { lightenMask, COLORGEN_CAPS_LATEST } = await import("../src/lib/colorMaps.ts");
+    const { lightenMask } = await import("../src/lib/colorMaps.ts");
     const bos = defaultPitchMap().generator;
     const wh = pitchMapFor({ layout: "wicki-hayden" }).generator;
     const g = { ...defaultGenerator(), lightenCDE: true, lightenLetter: true, lightenLetterIndex: 4,
@@ -457,25 +456,21 @@ section("10. colour partitions: accidental rows are a special case; 7 + 5 repeat
     ok(lightenMask({ ...g, lightenCDE: false }, "wicki-hayden") === 0 &&
        lightenMask({ ...g, lightenLetter: false }, "bosanquet") === 0,
        "each landmark has its own switch");
-    const f = colorgenFrame(g, bos, { partitions: true, lighten: true });
-    ok(f !== null && f.length === 42 && f[0] === 0x47 && f[15] === 0b0010000 && f[41] === 60,
-       "0.10.0 firmware gets 'G' with the letter mask and the amount");
-    const j = colorgenFrame(g, bos, COLORGEN_CAPS_LATEST);
-    ok(j !== null && j.length === 44 && j[0] === 0x4a && j[15] === 0b0010000 && j[41] === 60 &&
-       j[42] === 0 && j[43] === 0, "current firmware gets 'J': the same, with no wrap");
-    ok(colorgenFrame(g, bos) === null && colorgenFrame(g, wh) === null,
-       "older firmware cannot be sent a letter landmark, or C D E at 60%");
-    const k = colorgenFrame({ ...g, lightenCDEAmount: 35 }, wh);
-    ok(k !== null && k.length === 41 && k[0] === 0x4b && k[15] === 0x01,
-       "…but C D E at 35% still goes out as the old 'K' flag");
-    ok(colorgenFrame({ ...g, lightenLetter: false }, bos)?.[0] === 0x4b,
-       "…as does no landmark at all");
+    // In the frame the letters are counted from F, as Xentonal counts them:
+    // F G A B C D E = bits 0..6.
+    const mask = (f) => new DataView(f.buffer).getUint32(49, true);
+    const f = colourFrame(g, bos), w = colourFrame(g, wh);
+    ok(f !== null && mask(f) === 0b0000010 && f[53] === 60, "Bosanquet's G goes as bit 1 from F, at 60%",
+       f ? mask(f).toString(2) : "no frame");
+    ok(w !== null && mask(w) === 0b1110000 && w[53] === 60, "Wicki-Hayden's C D E go as bits 4–6 from F",
+       w ? mask(w).toString(2) : "no frame");
+    ok(mask(colourFrame({ ...g, lightenLetter: false }, bos)) === 0, "no landmark is an empty mask");
   }
 
   // The piano scheme is seven-then-five on F; with the centre keys on, D and
   // G♯ / A♭ are picked out, and it is still few enough partitions for the board.
   {
-    const { pianoPartitions, COLORGEN_CAPS_LATEST } = await import("../src/lib/colorMaps.ts");
+    const { pianoPartitions } = await import("../src/lib/colorMaps.ts");
     const colours = { natural: "#000001", accidental: "#000002", centres: false,
                       centreNatural: "#000003", centreAccidental: "#000004" };
     const piano = { ...defaultGenerator(), brightness: 100, scheme: "piano", piano: colours };
@@ -508,7 +503,7 @@ section("10. colour partitions: accidental rows are a special case; 7 + 5 repeat
        ["F#4", "C#4", "D#4", "A#4", "Bb4", "Eb4", "Db4", "Gb4"].every((n) => colourOf(marked, n) === "#000002"),
        "…and nothing else changes colour");
     ok(pianoPartitions({ ...colours, centres: true }).length === 6 &&
-       colorgenFrame(marked, g, COLORGEN_CAPS_LATEST) !== null,
+       colourFrame(marked, g) !== null,
        "with the centre keys it is six partitions, which the board can generate");
   }
 
@@ -528,11 +523,11 @@ section("10. colour partitions: accidental rows are a special case; 7 + 5 repeat
 section("11. concert pitch: the reference note lands on its frequency, here and on the board");
 {
   const {
-    DEFAULT_REFERENCE, hzAt, referenceOf, referenceOffsetCents, referenceOffsetMilli, referenceError,
+    DEFAULT_REFERENCE, hzAt, referenceError,
   } = await import("../src/lib/tuning.ts");
 
   const def = defaultPitchMap();
-  ok(referenceOffsetMilli(def.generator) === 0, "the default reference moves nothing");
+  ok(referenceOffsetCents(def.generator.tuning, referenceOf(def.generator)) === 0, "the default reference moves nothing");
   ok(DEFAULT_REFERENCE.hz.toFixed(2) === "261.63", "…and reads as C4 = 261.63 Hz");
   ok(referenceOffsetCents({ kind: "edo", edo: 12 }, { note: "A4", hz: 440 }) === 0,
      "A4 = 440 in 12-TET is the same statement as the default");
@@ -543,17 +538,17 @@ section("11. concert pitch: the reference note lands on its frequency, here and 
   ok(referenceOffsetCents({ kind: "edo", edo: 31 }, { note: "H4", hz: 440 }) === 0,
      "…and changes nothing");
 
-  // 'P' is 'Q' without the offset, so older firmware gets the same tuning.
+  // The X frame's last four bytes carry it: F4's cents above MIDI note 0, shifted.
   {
     const m = pitchMapFor({ referenceNote: "A4", referenceHz: 440 });
-    const p = pitchFrame(m), q = pitchFrame(m, true);
-    ok(p.length === 17 && p[0] === 0x50 && q.length === 21 && q[0] === 0x51, "frames: 'P' is 17 bytes, 'Q' is 21");
-    ok(p.slice(1).every((b, i) => b === q[i + 1]), "'Q' carries the same sixteen bytes as 'P', then the offset");
-    ok(new DataView(q.buffer).getInt32(17, true) === referenceOffsetMilli(m.generator),
-       "…and the offset is the concert-pitch shift in millicents");
+    const f = pitchFrame(m);
+    const shift = referenceOffsetCents(m.generator.tuning, referenceOf(m.generator));
+    ok(new DataView(f.buffer).getFloat32(39, true) === Math.fround(7200 - 18 * 1200 / 31 + shift),
+       "the X frame's reference is F4 moved by the concert-pitch shift");
   }
 
-  const TOLERANCE_CENTS = matchToleranceCents();
+  // Half a bend step, which rounding to the bend can cost, and a little for float32.
+  const TOLERANCE_CENTS = bendLsbCents() / 2 + 0.01;
   const references = [
     { note: "C4", hz: DEFAULT_REFERENCE.hz }, { note: "A4", hz: 440 }, { note: "A4", hz: 415 },
     { note: "C4", hz: 256 }, { note: "F#3", hz: 180 }, { note: "Bb4", hz: 466.16 },
@@ -561,34 +556,31 @@ section("11. concert pitch: the reference note lands on its frequency, here and 
   const tunings = [
     { kind: "edo", edo: 12 }, { kind: "edo", edo: 19 }, { kind: "edo", edo: 31 },
     { kind: "edo", edo: 53 }, { kind: "fifth", cents: 696.578 },
-    { kind: "fifth", cents: FIFTH_MIN }, { kind: "fifth", cents: FIFTH_MAX },
+    { kind: "fifth", cents: FIFTH_MIN }, { kind: "fifth", cents: FIFTH_MAX - 0.01 },
   ];
   let worst = 0;
   for (const ref of references) {
     for (const tuning of tunings) {
+      // Xentonal works in float32, as the board does, which costs up to ~0.0005¢.
       const got = hzAt(tuning, SPN.toPitch(ref.note), ref);
-      ok(Math.abs(1200 * Math.log2(got / ref.hz)) < 1e-6,
+      ok(Math.abs(1200 * Math.log2(got / ref.hz)) < 0.002,
          `${ref.note} sounds at ${ref.hz} Hz in ${JSON.stringify(tuning)}`, `${got}`);
       for (const id of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
         const m = pitchMapFor({ layout: id, tuning, referenceNote: ref.note, referenceHz: ref.hz });
-        const frame = pitchFrame(m, true);
         let agree = true;
         for (const [x, y] of gridCoords(4)) {
-          const p = generatePitchAt(m.generator, x, y);
-          const app = midiFor(p, tuning, MPE_BEND_SEMITONES, referenceOf(m.generator));
-          const fw = firmwarePitch(frame, x, y);
-          if (app.note < 0 || app.note > 127) continue;
-          // Compare as pitch, not note-then-bend: with an offset in play the two
-          // can round to neighbouring notes at a boundary and still agree.
-          const d = (app.note - fw.note) * 100 + (app.bend - fw.bend) * (4800 / 8192);
+          const got = keyMidi(m.generator, x, y);
+          if (got === null) continue;
+          // As one pitch: the note and bend against the meantone formula.
+          const d = midiAsCents(got) - meantoneCents(m.generator, x, y);
           worst = Math.max(worst, Math.abs(d));
           if (Math.abs(d) >= TOLERANCE_CENTS) agree = false;
         }
-        ok(agree, `${id} at ${ref.note} = ${ref.hz} Hz, ${JSON.stringify(tuning)}: app and firmware agree`);
+        ok(agree, `${id} at ${ref.note} = ${ref.hz} Hz, ${JSON.stringify(tuning)}: every key where it should be`);
       }
     }
   }
-  console.log(`  worst app/firmware disagreement with a concert pitch: ${worst.toFixed(4)}¢`);
+  console.log(`  worst note+bend against the formula, with a concert pitch: ${worst.toFixed(4)}¢`);
 }
 
 // --- 12. colours from the tuning ---------------------------------------------
@@ -752,15 +744,12 @@ section("13. rotation: a mapping turns in sixths about its anchor, and the board
         if (a.w !== b.w || a.h !== b.h) same = false;
       }
       ok(same, `${id} at ${r * 60}°: every key has turned about the anchor`);
-      // And the firmware, given the frame, agrees with the app.
-      const frame = pitchFrame({ generator: g, overrides: {} }, true);
+      // And Xentonal, which the board uses, turns with it.
       let agree = true;
       for (const [x, y] of gridCoords(4)) {
-        const p = generatePitchAt(g, x, y);
-        const fw = firmwarePitch(frame, x, y);
-        if (fw.w !== p.w || fw.h !== p.h) agree = false;
+        if (Math.abs(keyCents(g, x, y) - meantoneCents(g, x, y)) > 0.01) agree = false;
       }
-      ok(agree, `${id} at ${r * 60}°: the firmware puts every key on the same pitch`);
+      ok(agree, `${id} at ${r * 60}°: Xentonal puts every key on the same pitch`);
     }
     const back = { ...base, rotation: 6 };
     ok(String(Object.values(layoutMatrix(back))) === String(Object.values(layoutMatrix(base))),
@@ -772,7 +761,7 @@ section("13. rotation: a mapping turns in sixths about its anchor, and the board
 
 section("14. wrapping accidental rows to an EDO: each note coloured once, naturals in the middle");
 {
-  const { edoWrap, generateColorAt, defaultGenerator, colorgenFrame, COLORGEN_CAPS_LATEST } =
+  const { edoWrap, generateColorAt, defaultGenerator, colourFrame } =
     await import("../src/lib/colorMaps.ts");
   const { SELECTABLE_EDOS, edoOf } = await import("../src/lib/tuning.ts");
 
@@ -855,21 +844,15 @@ section("14. wrapping accidental rows to an EDO: each note coloured once, natura
   // What the boards can be sent.
   {
     const gen = { ...defaultGenerator(), wrapEdo: true };
-    const frame = (edo, caps) => colorgenFrame(gen, pitchMapFor({ tuning: { kind: "edo", edo } }).generator, caps);
-    const older = { partitions: true, lighten: true };
-    ok(frame(12, older)?.[14] === (0x80 | 3) && frame(31, older)?.[14] === (0x80 | 5),
-       "before 0.11.0, 12- and 31-EDO wrapped go as three and five partitions");
-    ok(frame(7, older)?.[14] === 1, "…7-EDO wrapped as one accidental row");
-    ok(frame(41, older) === null && frame(53, older) === null,
-       "…and 41- and 53-EDO, more than six runs, key by key");
-    for (const edo of [12, 31, 41, 53, 72, 5]) {
-      const f = frame(edo, COLORGEN_CAPS_LATEST);
+    const frame = (edo) => colourFrame(gen, pitchMapFor({ tuning: { kind: "edo", edo } }).generator);
+    for (const edo of [7, 12, 31, 41, 53, 72]) {
+      const f = frame(edo);
       const dv = f && new DataView(f.buffer);
       const period = edoOf({ kind: "edo", edo }); // 72-EDO plays, and wraps, as 12
-      ok(f !== null && f[0] === 0x4a && f[14] === 5 && f[42] === period &&
-         dv.getInt8(43) === edoWrap(period).origin,
-         `from 0.11.0, ${edo}-EDO wrapped goes as accidental rows with the EDO and window start`,
-         f ? `${f[14]} ${f[42]} ${dv.getInt8(43)}` : "no frame");
+      ok(f !== null && f[39] === 0 && f[41] === 5 && dv.getUint16(45, true) === period &&
+         dv.getInt16(47, true) === edoWrap(period).origin,
+         `${edo}-EDO wrapped goes as five rows, with the EDO and the window's start`,
+         f ? `${f[41]} ${dv.getUint16(45, true)} ${dv.getInt16(47, true)}` : "no frame");
     }
     ok(edoWrap(12).origin === -2 && edoWrap(31).origin === -12 && edoWrap(5).origin === 1,
        "the window starts at E♭ in 12-EDO, at 12 fifths flat of F in 31, and at C in 5");
@@ -882,7 +865,7 @@ section("15. symmetric rows and partitions: mirrored about the centre, then repe
 {
   const {
     expandSymmetric, symmetricFromRows, symmetricFromPartitions, generateColorAt, defaultGenerator,
-    colorgenFrame, COLORGEN_CAPS_LATEST, edoWrap,
+    colourFrame, edoWrap,
   } = await import("../src/lib/colorMaps.ts");
   const { autoColorsFor } = await import("../src/lib/autoColors.ts");
   const fifthOf = (edo) => fifthCents({ kind: "edo", edo });
@@ -951,8 +934,9 @@ section("15. symmetric rows and partitions: mirrored about the centre, then repe
     const c = colours(gen, pitch, positions);
     ok(positions.slice(0, 31).every((p) => c.get(p) === c.get(p + 31)), "wrapped to 31-EDO: repeats every 31 fifths");
     ok(positions.every((p) => !c.has(6 - p) || c.get(p) === c.get(6 - p)), "…and is still symmetric");
-    const fr = colorgenFrame(gen, pitch, COLORGEN_CAPS_LATEST);
-    ok(fr !== null && fr[14] === 5 && fr[42] === 31 && new DataView(fr.buffer).getInt8(43) === edoWrap(31).origin,
+    const fr = colourFrame(gen, pitch);
+    const dv = fr && new DataView(fr.buffer);
+    ok(fr !== null && fr[41] === 5 && dv.getUint16(45, true) === 31 && dv.getInt16(47, true) === edoWrap(31).origin,
        "…and goes to the board as five rows wrapped to 31");
   }
   {
@@ -969,7 +953,7 @@ section("15. symmetric rows and partitions: mirrored about the centre, then repe
 section("16. the default palette extended: nine hues to ♭⁴ and ♯⁴, paler beyond, and grown for a wrap");
 {
   const { defaultRowColor, rowsForWrap, colourDifference, hueOf } = await import("../src/lib/autoColors.ts");
-  const { defaultGenerator, edoWrap, colorgenFrame, COLORGEN_CAPS_LATEST } = await import("../src/lib/colorMaps.ts");
+  const { defaultGenerator, edoWrap, colourFrame } = await import("../src/lib/colorMaps.ts");
 
   const def = defaultGenerator();
   ok([-2, -1, 0, 1, 2].every((a, i) => defaultRowColor(a) === def.palette[i]), "♭♭ to ♯♯ are the default palette");
@@ -1002,7 +986,7 @@ section("16. the default palette extended: nine hues to ♭⁴ and ♯⁴, paler
     ok(g53 !== null && g53.palette.length === 8 && g53.startAccidental === -3,
        "53-EDO needs nine but gets the eight the boards can carry, the flat side giving way");
     const pitch53 = pitchMapFor({ tuning: { kind: "edo", edo: 53 } }).generator;
-    ok(colorgenFrame({ ...def, wrapEdo: true, ...g53 }, pitch53, COLORGEN_CAPS_LATEST) !== null,
+    ok(colourFrame({ ...def, wrapEdo: true, ...g53 }, pitch53) !== null,
        "…so it still goes to the board as rows");
     const sym = grow(41, { ...def, symmetricRows: true, palette: def.palette.slice(2), startAccidental: 0 });
     ok(sym !== null && sym.palette.length === 4 && sym.palette[3] === defaultRowColor(3),
@@ -1049,7 +1033,7 @@ section("17. Scala output: each key's channel and note, and the .scl/.kbm files 
     return { size, first, last, middle, refNote, refHz, octave };
   };
   let worst = 0;
-  for (const edo of [5, 7, 12, 17, 19, 22, 26, 31, 41, 53, 72]) {
+  for (const edo of [7, 12, 17, 19, 22, 26, 31, 41, 53, 72]) {
     for (const layout of ["bosanquet", "wicki-hayden", "harmonic-table"]) {
       for (const [rotation, ref] of [[0, { note: "C4", hz: 440 * 2 ** (-9 / 12) }], [2, { note: "A4", hz: 440 }], [5, { note: "F#3", hz: 180 }]]) {
         const g = pitchMapFor({ layout, rotation, tuning: { kind: "edo", edo }, referenceNote: ref.note, referenceHz: ref.hz }).generator;
@@ -1075,7 +1059,7 @@ section("17. Scala output: each key's channel and note, and the .scl/.kbm files 
           const want = hzAt(g.tuning, generatePitchAt(g, x, y), referenceOf(g));
           const cents = Math.abs(1200 * Math.log2(fromFiles / want));
           worst = Math.max(worst, cents);
-          if (cents > 1e-4) right = false;
+          if (cents > 0.002) right = false; // the app's float32, as on the board; the files are exact
           if (k.size !== 0 || k.first !== 0 || k.last !== 127 || k.octave !== 0 ||
               k.middle < 0 || k.middle > 127 || k.refNote !== k.middle ||
               (128 * bankOfChannel(n.channel) + k.middle - 60) % map.edo !== 0) sane = false;

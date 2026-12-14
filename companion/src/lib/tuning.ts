@@ -1,4 +1,12 @@
-// The one module that knows music theory, via meantonal.
+// The one module that knows music theory.
+//
+// Two libraries, with a line between them. Xentonal (./xentonal, the
+// TypeScript copy of the library the firmware runs) does every calculation that
+// produces a sound or a frame: cents, MIDI notes, Hz, the `X` frame. meantonal
+// is kept for the words the UI still speaks, which are all diatonic: note names
+// like "D4", interval names, and layouts written as (w, h) matrices. The section
+// "Xentonal" below converts between the two. It stays diatonic until the UI
+// can say other scales.
 //
 // meantonal represents a pitch as a 2-vector (w, h) — whole steps and diatonic
 // semitones above C₋₁ — where an octave is (5, 2) and a sharp is (1, −1).
@@ -16,8 +24,11 @@
 //    the meantone family is determined by it, and an EDO is just one way to
 //    choose it. That is why this module needs no per-EDO step lattice.
 
-import { Pitch, Interval, Map2D, MapVec, TuningMap, SPN, WICKI_FROM } from "meantonal";
-import { cellKey } from "./layout";
+import { Pitch, Interval, Map2D, MapVec, SPN, WICKI_FROM } from "meantonal";
+import {
+  Tuning as XtTuning, Mos, Layout as XtLayout, Pitch as XtPitch, Interval as XtInterval, MAX_DEPTH,
+  type Map2D as XtMap2D, type Key as XtKey,
+} from "./xentonal/index.ts";
 
 export type LayoutId = "bosanquet" | "wicki-hayden" | "harmonic-table";
 
@@ -55,8 +66,7 @@ export const LAYOUTS: Record<LayoutId, Layout> = {
     // In a skewed axial basis a vertical flip is (x, y) -> (x + y, -y), NOT
     // (x, -y): plain negation would break hex adjacency, turning one diagonal
     // into a major 6th. Composed this is w = x - 2y, h = -y — i.e. the matrix
-    // fields read (1, -2, 0, -1), which is why they must travel as SIGNED
-    // int16 in the `P` frame.
+    // fields read (1, -2, 0, -1): signed, as everything in the `X` frame is.
     matrix: WICKI_FROM.compose(new Map2D(1, 1, 0, -1)),
     anchor: { w: 29, h: 13 }, // also D4 on the centre key
   },
@@ -189,12 +199,20 @@ export type Tuning =
   | { kind: "fifth"; cents: number };
 
 /**
- * meantonal requires a fifth that produces a well-defined diatonic scale:
- * between 4/7 and 3/5 of an octave. Outside this range `TuningMap` throws, so
- * every tuning must pass `tuningError` before it reaches the library.
+ * The fifths that give a diatonic scale: from 4/7 of an octave up to, but not
+ * including, 3/5. At 3/5 (5-EDO, 720¢) the diatonic semitone is zero and the
+ * scale has collapsed to five notes, so there is no seven-note scale for
+ * Xentonal to build, and every tuning sent to the board needs one. Every
+ * tuning must pass `tuningError` before it reaches either library.
  */
 export const FIFTH_MIN = 4800 / 7; // 685.714…
-export const FIFTH_MAX = 720;
+export const FIFTH_MAX = 720; // exclusive
+/**
+ * The widest fifth the controls offer. Just under 720¢ the diatonic semitone is
+ * thinner than Xentonal's float32 can resolve (it gives out at about 719.9988¢,
+ * a semitone of 0.006¢), so the controls stop at a round number short of it.
+ */
+export const FIFTH_LARGEST = 719.99;
 
 export const DEFAULT_TUNING: Tuning = { kind: "edo", edo: 31 };
 
@@ -213,7 +231,7 @@ export const VALID_EDOS: readonly number[] = (() => {
   const out: number[] = [];
   for (let edo = 5; edo <= 96; edo++) {
     const f = (fifthStepsOf(edo) * 1200) / edo;
-    if (f >= FIFTH_MIN && f <= FIFTH_MAX) out.push(edo);
+    if (f >= FIFTH_MIN && f < FIFTH_MAX) out.push(edo);
   }
   return out;
 })();
@@ -263,7 +281,7 @@ export function edoOf(t: Tuning): number | null {
 /**
  * Why this tuning cannot be used at all, or null if it can.
  *
- * Checked before constructing a `TuningMap`, so a half-typed number in an input
+ * Checked before anything is built from it, so a half-typed number in an input
  * field surfaces as a message rather than an exception inside a `$derived`.
  */
 export function tuningError(t: Tuning): string | null {
@@ -275,8 +293,15 @@ export function tuningError(t: Tuning): string | null {
     return null;
   }
   if (!Number.isFinite(t.cents)) return "Enter a fifth in cents.";
-  if (t.cents < FIFTH_MIN || t.cents > FIFTH_MAX) {
-    return `A fifth must be between ${FIFTH_MIN.toFixed(3)}¢ and ${FIFTH_MAX}¢ to give a diatonic scale.`;
+  if (t.cents < FIFTH_MIN || t.cents >= FIFTH_MAX) {
+    return `A fifth must be at least ${FIFTH_MIN.toFixed(3)}¢ and under ${FIFTH_MAX}¢ to give a diatonic scale.`;
+  }
+  // In range, but so close to 720¢ that Xentonal, in float32, cannot tell the
+  // semitone from nothing (see FIFTH_LARGEST). Asked of Xentonal directly, so
+  // the limit is its own rather than a copy of it.
+  const xt = XtTuning.fromCents(1200, t.cents);
+  if (xt === null || diatonicMos(xt) === null) {
+    return `A fifth this close to ${FIFTH_MAX}¢ leaves too small a semitone to lay out; the widest is ${FIFTH_LARGEST}¢.`;
   }
   return null;
 }
@@ -284,20 +309,15 @@ export function tuningError(t: Tuning): string | null {
 /**
  * Why this tuning is usable but strange on this board, or null if it is not.
  *
- * Both families below are legal tunings that meantonal accepts; they are called
- * out because of what they do to a hex layout specifically.
+ * A legal tuning, called out because of what it does to a hex layout.
  */
 export function tuningWarning(t: Tuning): string | null {
   const fifth = fifthCents(t);
   // In the (w, h) basis a diatonic semitone is (0, 1) and a whole tone is
-  // (1, 0), so cents(w,h) = fifth·(2w − 5h) + 1200·(3h − w) gives both. Each
-  // degenerate case sits exactly at one end of the legal fifth range: the
-  // semitone vanishes at 720¢, and the two coincide at 4800/7 = 685.714¢.
+  // (1, 0), so cents(w,h) = fifth·(2w − 5h) + 1200·(3h − w) gives both. They
+  // coincide at the bottom of the legal range, 4800/7 = 685.714¢ (7-EDO).
   const semitone = 3600 - 5 * fifth;
   const wholeTone = 2 * fifth - 1200;
-  if (Math.abs(semitone) < 1e-9) {
-    return "The diatonic semitone vanishes in this tuning, so every key in a Bosanquet row sounds identical.";
-  }
   if (Math.abs(semitone - wholeTone) < 1e-9) {
     return "Whole tone and diatonic semitone are the same width in this tuning, so the layout loses its diatonic shape.";
   }
@@ -311,21 +331,63 @@ export function tuningLabel(t: Tuning): string {
     : `fifth ${fifth.toFixed(3)}¢`;
 }
 
-/**
- * meantonal's `TuningMap` for a tuning. Throws for a tuning that `tuningError`
- * rejects, so callers validate first.
- *
- * The reference is `TuningMap`'s own default, C4 = 261.6255653 Hz, which is
- * exactly MIDI 60 — the same anchor the firmware's millicents-above-C₋₁ use.
- * A user-facing reference control can be added later; it changes only the Hz
- * readout, never note numbers or bends.
- */
-export function tuningMap(t: Tuning): TuningMap {
-  return t.kind === "edo" ? TuningMap.fromEDO(t.edo) : new TuningMap(t.cents);
+// --- Xentonal --------------------------------------------------------------
+//
+// Xentonal writes a pitch as (p, g): p octaves plus g fifths above its
+// reference, which is F (the start of the chain of fifths) in octave 4. A
+// meantonal pitch converts by its (w, h) offset from F4: a whole tone is two
+// fifths up and an octave down, and a diatonic semitone three octaves up and
+// five fifths down.
+
+/** F4 in meantonal's (w, h): Xentonal's reference pitch. */
+const XT_REFERENCE = { w: 27, h: 11 };
+
+/** A meantonal (w, h) displacement in octaves and fifths. */
+export function xtInterval(w: number, h: number): XtInterval {
+  return new XtInterval(3 * h - w, 2 * w - 5 * h);
 }
 
-const REF_PITCH = SPN.toPitch("C4");
-const REF_MIDI = 60;
+/** A meantonal pitch as Xentonal's (p, g) from F4. */
+export function xtPitch(p: { w: number; h: number }): XtPitch {
+  const i = xtInterval(p.w - XT_REFERENCE.w, p.h - XT_REFERENCE.h);
+  return new XtPitch(i.p, i.g);
+}
+
+/** The tuning as Xentonal has it, or null for one `tuningError` rejects. */
+export function xtTuning(t: Tuning): XtTuning | null {
+  if (tuningError(t) !== null) return null;
+  return t.kind === "edo" ? XtTuning.fromEdo(fifthStepsOf(t.edo), t.edo) : XtTuning.fromCents(1200, t.cents);
+}
+
+/**
+ * The diatonic scale of a tuning: the depth of Xentonal's descent with seven
+ * notes, where the steps are the whole tone and the diatonic semitone. Every
+ * legal tuning has one (see `FIFTH_MAX`).
+ */
+export function diatonicMos(t: XtTuning): Mos | null {
+  for (let depth = 0; depth <= MAX_DEPTH; depth++) {
+    const m = Mos.fromTuning(t, depth);
+    if (m === null || m.notes > 7) return null;
+    if (m.notes === 7) return m;
+  }
+  return null;
+}
+
+/**
+ * MIDI cents of Xentonal's reference, F4, with every C on a 12-TET C: a fourth
+ * above C4 (6000¢). Doubles, for display; what the board is sent is rounded
+ * to a float32 by `referenceCents`.
+ */
+function referenceUnshifted(t: XtTuning): number {
+  return 7200 - t.generator;
+}
+
+/** Where a pitch falls in MIDI note numbers with every C on a 12-TET C. */
+function midiFloatUnshifted(t: Tuning, p: Pitch): number {
+  const xt = xtTuning(t);
+  if (xt === null) return NaN;
+  return (referenceUnshifted(xt) + xtPitch(p).cents(xt)) / 100;
+}
 
 // --- Concert pitch ----------------------------------------------------------
 
@@ -369,10 +431,6 @@ export function referenceError(ref: Reference): string | null {
   return null;
 }
 
-/** Where a pitch falls in MIDI note numbers with every C on a 12-TET C. */
-function midiFloatUnshifted(t: Tuning, p: Pitch): number {
-  return REF_MIDI + tuningMap(t).toCents(REF_PITCH.intervalTo(p)) / 100;
-}
 
 /**
  * How far, in cents, concert pitch moves every key from where it would be with
@@ -385,9 +443,9 @@ export function referenceOffsetCents(t: Tuning, ref: Reference = DEFAULT_REFEREN
   if (referenceError(ref) !== null) return 0; // an unusable one changes nothing
   const want = 69 + 12 * Math.log2(ref.hz / 440);
   const cents = (want - midiFloatUnshifted(t, SPN.toPitch(ref.note))) * 100;
-  // The default is zero up to float noise; make it exactly zero, so it rounds
-  // the same way as the firmware's integers do.
-  return Math.abs(cents) < 1e-6 ? 0 : cents;
+  // The default is zero up to float32 noise in Xentonal's cents; make it
+  // exactly zero.
+  return Math.abs(cents) < 1e-3 ? 0 : cents;
 }
 
 /** The reference a pitch generator carries, falling back to the default. */
@@ -396,6 +454,11 @@ export function referenceOf(g: Pick<PitchGenerator, "referenceNote" | "reference
     note: g.referenceNote ?? DEFAULT_REFERENCE.note,
     hz: g.referenceHz ?? DEFAULT_REFERENCE.hz,
   };
+}
+
+/** Frequency of a pitch given in cents above MIDI note 0, in Hz. */
+export function hzOfMidiCents(cents: number): number {
+  return 440 * 2 ** ((cents / 100 - 69) / 12);
 }
 
 /** Frequency of a pitch in a tuning at a concert pitch, in Hz. */
@@ -417,16 +480,36 @@ export interface MidiPitch {
   cents: number;
 }
 
+const f32 = Math.fround;
+
 /**
- * What a pitch should sound as MPE: a MIDI note plus a bend for the remainder.
- *
- * Deliberately routed through meantonal's own `toCents` rather than through a
- * copy of the firmware's arithmetic. The firmware derives the same answer from
- * int32 millicents (`pitch_for_xy` in Core/Src/main.c), and the ONLY artefact
- * the two implementations share is the 16 bytes of the `P` frame — so when the
- * MIDI monitor finds them agreeing, that means the push arrived and was applied,
- * which is the thing actually worth checking. A JS mirror of the integer path
- * belongs in tests, never here.
+ * A MIDI note and bend from cents above MIDI note 0: the nearest note, bent the
+ * rest of the way. The same float32 steps, in the same order, as the board's
+ * `xtmap_pitch_midi` (Core/Src/xtmap.c), so the two agree to the bend count.
+ * Not range-checked: the board stays silent for a note outside 0..127.
+ */
+export function midiFromCents(cents: number, bendSemitones = MPE_BEND_SEMITONES): MidiPitch {
+  const c = f32(cents);
+  const note = Math.floor(f32(f32(c / 100) + 0.5));
+  const rem = f32(c - f32(note * 100));
+  const bend = 8192 + Math.floor(f32(f32(f32(rem * 8192) / (bendSemitones * 100)) + 0.5));
+  return { note, bend, cents: rem };
+}
+
+/**
+ * Cents above MIDI note 0 of Xentonal's reference pitch, F4, at the concert
+ * pitch: the last field of the `X` frame. A float32, because that is what the
+ * board adds every key's cents to.
+ */
+export function referenceCents(t: Tuning, ref: Reference = DEFAULT_REFERENCE): number {
+  const xt = xtTuning(t);
+  if (xt === null) return NaN;
+  return f32(referenceUnshifted(xt) + referenceOffsetCents(t, ref));
+}
+
+/**
+ * What a pitch should sound as MPE: a MIDI note plus a bend for the remainder,
+ * worked out the way the board does (`keyMidi` for the cents of a key).
  */
 export function midiFor(
   p: Pitch,
@@ -434,11 +517,9 @@ export function midiFor(
   bendSemitones = MPE_BEND_SEMITONES,
   ref: Reference = DEFAULT_REFERENCE,
 ): MidiPitch {
-  const midiFloat = midiFloatUnshifted(t, p) + referenceOffsetCents(t, ref) / 100;
-  const note = Math.round(midiFloat);
-  const cents = (midiFloat - note) * 100;
-  const bend = 8192 + Math.round((cents / (bendSemitones * 100)) * 8192);
-  return { note, bend, cents };
+  const xt = xtTuning(t);
+  if (xt === null) return { note: NaN, bend: NaN, cents: NaN };
+  return midiFromCents(f32(referenceCents(t, ref) + xtPitch(p).cents(xt)), bendSemitones);
 }
 
 /** Cents a received bend value represents, for decoding monitored messages. */
@@ -455,18 +536,12 @@ export function bendLsbCents(bendSemitones = MPE_BEND_SEMITONES): number {
  * How far a monitored note may sit from its expected pitch and still count as
  * a match.
  *
- * The budget, measured rather than assumed:
- *
- *  - One bend LSB, 0.586¢ at ±48 semitones. The app rounds a float to the
- *    nearest bend step and the firmware rounds int32 millicents to the nearest
- *    bend step; where the true value sits near a midpoint the two can land on
- *    ADJACENT steps, so the error is a whole LSB, not half of one.
- *  - 0.013¢ from quantising the fifth to millicents on the wire, worst case
- *    over a four-board grid at the extremes of the legal fifth range.
- *
- * That is 0.599¢, so 0.05¢ of margin is plenty. Still 24x tighter than one step
- * of 72-EDO, the finest tuning offered, so a wrong key or a stale push is never
- * mistaken for a rounding difference.
+ * The app works a key's note and bend out with the same float32 steps as the
+ * board, from the same frame, so they should agree exactly
+ * (scripts/check-firmware-xt.mjs checks that they do). One bend LSB, 0.586¢ at
+ * ±48 semitones, plus 0.05¢ is allowed anyway, so that a difference in how a
+ * synth reports a bend is not taken for a wrong note. Still 24x tighter than
+ * one step of 72-EDO, so a wrong key or a stale push is never mistaken for it.
  */
 export function matchToleranceCents(bendSemitones = MPE_BEND_SEMITONES): number {
   return bendLsbCents(bendSemitones) + 0.05;
@@ -505,35 +580,12 @@ export interface PitchGenerator {
 }
 
 /**
- * One deliberately reassigned key, as a meantonal (w, h) vector.
- *
- * Stored as a vector rather than a note name so it is tuning-independent: an
- * override survives a change of EDO or fifth, which a frequency or a step
- * number would not.
- */
-export interface PitchOverride {
-  w: number;
-  h: number;
-}
-
-/**
- * A preset's pitch mapping.
- *
- * `generator` is MANDATORY and is never removed. Two reasons, both
- * load-bearing:
- *
- *  - The mapping has to answer for coordinates nobody has seen yet, because a
- *    board can be attached at any time. Freezing it over the current grid
- *    would leave a later board with no pitch at all — silent keys.
- *  - The `P` frame carries PARAMETERS, not a table. Delete the generator and
- *    there is nothing left to send.
- *
- * `overrides` are therefore additive exceptions layered on top, and editing the
- * generator must NOT clear them: an override is a decision, not a stale cache.
+ * A preset's pitch mapping: a generator, which answers for every coordinate,
+ * including those of a board attached later. It is what the `X` frame
+ * carries; the board has no per-key table.
  */
 export interface PitchMap {
   generator: PitchGenerator;
-  overrides: Record<string, PitchOverride>;
 }
 
 export const DEFAULT_PITCH_GENERATOR: PitchGenerator = {
@@ -548,7 +600,7 @@ export const DEFAULT_PITCH_GENERATOR: PitchGenerator = {
 };
 
 export function defaultPitchMap(): PitchMap {
-  return { generator: { ...DEFAULT_PITCH_GENERATOR }, overrides: {} };
+  return { generator: { ...DEFAULT_PITCH_GENERATOR } };
 }
 
 /**
@@ -572,74 +624,133 @@ export function anchorVec(g: PitchGenerator): { w: number; h: number } {
   return { w: note.w - v.x, h: note.h - v.y };
 }
 
-/** Pitch a generator puts on a coordinate. */
+/**
+ * Pitch a generator puts on a coordinate, spelled: for names. What it sounds
+ * as comes from Xentonal (`keyMidi`, `hzAt`), which agrees with this by
+ * construction, since both start from the same layout matrix and anchor.
+ */
 export function generatePitchAt(g: PitchGenerator, x: number, y: number): Pitch {
   const v = layoutMatrix(g).map(new MapVec(x, y));
   const a = anchorVec(g);
   return new Pitch(v.x + a.w, v.y + a.h);
 }
 
-/**
- * Pitch of a coordinate under a mapping: an explicit override if there is one,
- * otherwise the generator.
- *
- * Mirrors `colorAt` — generated pitches are evaluated lazily rather than
- * materialised, so attaching another board needs no regeneration.
- */
+/** The note spelled on a key: an alias kept for the callers that read a map. */
 export function pitchOn(m: PitchMap, x: number, y: number): Pitch {
-  const o = m.overrides[cellKey(x, y)];
-  if (o !== undefined) return new Pitch(o.w, o.h);
   return generatePitchAt(m.generator, x, y);
 }
 
-/** True if this coordinate has been reassigned by hand. */
-export function isOverridden(m: PitchMap, x: number, y: number): boolean {
-  return m.overrides[cellKey(x, y)] !== undefined;
+// --- Xentonal geometry, and the `X` frame -------------------------------------
+
+/**
+ * A pitch generator as Xentonal has it: the tuning, its diatonic scale, and a
+ * layout. The keys are the grid's own unit vectors, (1, 0) and (0, 1), playing
+ * the steps that the layout matrix sends them to; the anchor key plays the
+ * anchor note. Rotation is already in the matrix.
+ */
+export interface XtGeometry {
+  tuning: XtTuning;
+  mos: Mos;
+  layout: XtLayout;
 }
 
-// --- The `P` wire frame -----------------------------------------------------
+const geometryCache = new Map<string, XtGeometry | null>();
 
-export const PITCH_FRAME_LEN = 21; // 'Q' + 20 payload bytes
-export const PITCH_LEGACY_FRAME_LEN = 17; // 'P' + 16, for firmware before 0.10.0
+function anchorPitchOf(g: PitchGenerator): Pitch {
+  try {
+    return SPN.toPitch(g.anchorNote);
+  } catch {
+    return SPN.toPitch(DEFAULT_PITCH_GENERATOR.anchorNote);
+  }
+}
 
-/** The concert-pitch offset as the firmware takes it: whole millicents. */
-export function referenceOffsetMilli(g: PitchGenerator): number {
-  return Math.round(referenceOffsetCents(g.tuning, referenceOf(g)) * 1000);
+/** A pitch generator's Xentonal geometry, or null for an unusable tuning. */
+export function xtGeometry(g: Pick<PitchGenerator, "tuning" | "layout" | "rotation" | "anchorNote" | "anchorKey">): XtGeometry | null {
+  const id = JSON.stringify([g.tuning, g.layout, g.rotation ?? 0, g.anchorNote, g.anchorKey]);
+  const hit = geometryCache.get(id);
+  if (hit !== undefined) return hit;
+
+  let out: XtGeometry | null = null;
+  const tuning = xtTuning(g.tuning);
+  const mos = tuning && diatonicMos(tuning);
+  if (tuning && mos) {
+    const m = layoutMatrix(g as PitchGenerator);
+    const s1 = mos.toSteps(xtInterval(m.m00, m.m10));
+    const s2 = mos.toSteps(xtInterval(m.m01, m.m11));
+    if (s1 && s2) {
+      const keys: XtMap2D = { m00: 1, m01: 0, m10: 0, m11: 1 };
+      const steps: XtMap2D = { m00: s1.x, m01: s2.x, m10: s1.y, m11: s2.y };
+      const anchorKey: XtKey = { x: g.anchorKey[0], y: g.anchorKey[1] };
+      const layout = XtLayout.create(keys, steps, anchorKey, xtPitch(anchorPitchOf(g as PitchGenerator)), mos);
+      if (layout) out = { tuning, mos, layout };
+    }
+  }
+  if (geometryCache.size > 64) geometryCache.clear();
+  geometryCache.set(id, out);
+  return out;
 }
 
 /**
- * The tuning parameters, as the firmware wants them.
- *
- * 'Q' · int32 fifth millicents · int16 m00, m01, m10, m11 · int16 aw, ah ·
- * int32 concert-pitch offset in millicents, little-endian. Twenty-one bytes
- * replace what would otherwise be a per-key table, and the firmware evaluates
- * them at absolute coordinates so one frame covers every board in the mesh.
- *
- * Firmware before 0.10.0 has only 'P', the same frame without the offset — so
- * with `withReference` false the concert pitch is simply not sent, and the
- * board plays with every C on a 12-TET C (`referenceOffsetMilli` says how far
- * off that is).
- *
- * Note what is NOT computed here: no note numbers, no bends. This function
- * rounds a fifth and copies six matrix/anchor integers, and that is all — which
- * is what keeps the app's expected-pitch path independent of the firmware's.
+ * Cents above MIDI note 0 that a key sounds, as the board works it out:
+ * the reference's float32 cents plus the key's cents from Xentonal.
  */
-export function pitchFrame(m: PitchMap, withReference = false): Uint8Array {
-  const g = m.generator;
-  const matrix = layoutMatrix(g);
-  const a = anchorVec(g);
+export function keyCents(g: PitchGenerator, x: number, y: number): number | null {
+  const geo = xtGeometry(g);
+  if (geo === null) return null;
+  const c = geo.layout.cents({ x, y }, geo.tuning);
+  if (c === null) return null;
+  return f32(referenceCents(g.tuning, referenceOf(g)) + c);
+}
 
-  const frame = new Uint8Array(withReference ? PITCH_FRAME_LEN : PITCH_LEGACY_FRAME_LEN);
-  frame[0] = withReference ? 0x51 : 0x50; // 'Q' : 'P'
+/**
+ * The MIDI note and bend a key sounds as MPE, as the board sends them. Null for
+ * a key the board leaves silent: an unusable tuning, or a pitch that would round
+ * to a note outside 0..127.
+ */
+export function keyMidi(g: PitchGenerator, x: number, y: number): MidiPitch | null {
+  const c = keyCents(g, x, y);
+  if (c === null || !(c >= -50 && c < 12750)) return null;
+  return midiFromCents(c, g.bendSemitones);
+}
+
+/** Bytes of the geometry block both `X` and `Y` start with (Core/Inc/xtmap.h). */
+export const XT_GEOMETRY_LEN = 38;
+
+/**
+ * Writes the geometry block at `at`: the tuning, the depth, the key and step
+ * vectors (columns), and the anchor key and pitch. Little-endian; the floats as
+ * their float32 bits, so the board computes with exactly these numbers.
+ */
+export function writeGeometry(dv: DataView, at: number, geo: XtGeometry): void {
+  const { tuning, layout } = geo;
+  dv.setUint16(at, tuning.edo, true);
+  dv.setUint16(at + 2, tuning.steps, true);
+  dv.setFloat32(at + 4, tuning.period, true);
+  dv.setFloat32(at + 8, tuning.generator, true);
+  dv.setUint8(at + 12, layout.depth);
+  dv.setUint8(at + 13, 0);
+  const k = layout.keys, v = layout.steps;
+  [k.m00, k.m10, k.m01, k.m11, v.m00, v.m10, v.m01, v.m11,
+   layout.anchorKey.x, layout.anchorKey.y, layout.anchorPitch.p, layout.anchorPitch.g]
+    .forEach((n, i) => dv.setInt16(at + 14 + 2 * i, n, true));
+}
+
+export const PITCH_FRAME_LEN = 43; // 'X' + 42 payload bytes
+
+/**
+ * The pitch map, as the board takes it: 'X', the geometry, and the reference
+ * pitch's float32 cents above MIDI note 0 (which carries the concert pitch).
+ * One frame for the whole grid: the master plays every key from it, at
+ * absolute coordinates. Null for an unusable tuning.
+ */
+export function pitchFrame(m: PitchMap): Uint8Array | null {
+  const g = m.generator;
+  const geo = xtGeometry(g);
+  if (geo === null) return null;
+  const frame = new Uint8Array(PITCH_FRAME_LEN);
+  frame[0] = 0x58; // 'X'
   const dv = new DataView(frame.buffer);
-  dv.setInt32(1, Math.round(fifthCents(g.tuning) * 1000), true);
-  // Signed: Wicki-Hayden's matrix is (1, −2, 0, −1).
-  dv.setInt16(5, matrix.m00, true);
-  dv.setInt16(7, matrix.m01, true);
-  dv.setInt16(9, matrix.m10, true);
-  dv.setInt16(11, matrix.m11, true);
-  dv.setInt16(13, a.w, true);
-  dv.setInt16(15, a.h, true);
-  if (withReference) dv.setInt32(17, referenceOffsetMilli(g), true);
+  writeGeometry(dv, 1, geo);
+  dv.setFloat32(1 + XT_GEOMETRY_LEN, referenceCents(g.tuning, referenceOf(g)), true);
   return frame;
 }

@@ -17,9 +17,11 @@
 
 import { LED_POS, cellKey } from "./layout";
 import {
-  accidentalLabel, anchorVec, edoOf, generatePitchAt, layoutMatrix, type LayoutId, type PitchGenerator,
+  accidentalLabel, edoOf, xtGeometry, writeGeometry, XT_GEOMETRY_LEN,
+  type LayoutId, type PitchGenerator, type XtGeometry,
 } from "./tuning";
-import { scaleHex, lightenHex, parseHex } from "./ledColor";
+import { chainPartition, chainWrap } from "./xentonal/index.ts";
+import { parseHex, toHex } from "./ledColor";
 
 /**
  * One slice of the chain of fifths, and the colour of every note inside it.
@@ -169,7 +171,7 @@ export function lightenPercent(p: GeneratorParams, layout: LayoutId): number {
   return Math.min(100, Math.max(0, Math.round(v)));
 }
 
-/** The default lighten amount, and the fixed one firmware before 0.10.0 used.
+/** The default lighten amount.
  *  Paler, not brighter, so it stays distinct from the firmware's velocity glow
  *  (which brightens a key's own colour while held). */
 export const LIGHTEN_DEFAULT = 35;
@@ -408,41 +410,6 @@ export function symmetricFromPartitions(
   return { partitions: p.partitions.slice(k), anchorPartition: 0 };
 }
 
-/**
- * A generator with the piano scheme, or wrapped accidental rows, spelled out as
- * the partitions they are — and anything symmetric written out in full.
- */
-function resolveScheme(generator: GeneratorParams, pitchGen?: Pick<PitchGenerator, "tuning">): GeneratorParams {
-  const p = expandSymmetric(generator);
-  if (p.scheme === "piano") {
-    return {
-      ...p,
-      scheme: "partitions",
-      partitions: pianoPartitions(p.piano ?? DEFAULT_GENERATOR.piano),
-      anchorLetter: 0,
-      anchorPartition: 0,
-    };
-  }
-  const period = wrapPeriod(p, pitchGen);
-  if (period === null) return p;
-  // Each run takes its accidental's row of the palette, wrapping through it as
-  // unwrapped rows do.
-  const { widths, accidentals, naturals } = edoWrap(period);
-  const n = Math.max(1, p.palette.length);
-  return {
-    ...p,
-    scheme: "partitions",
-    partitions: widths.map((width, i) => ({
-      width,
-      color: p.palette[mod(accidentals[i] - p.startAccidental, n)] ?? "#000000",
-    })),
-    // The naturals' run starts on F, or for an EDO under seven, where the one
-    // run is centred on D, on the natural it starts with.
-    anchorLetter: period < 7 ? edoWrap(period).origin : 0,
-    anchorPartition: naturals,
-  };
-}
-
 /** True when the generator is using a usable partition scheme. */
 function usesPartitions(p: GeneratorParams): boolean {
   return p.scheme === "partitions" && Array.isArray(p.partitions) && p.partitions.length > 0;
@@ -477,36 +444,122 @@ export function partitionIndexAt(p: GeneratorParams, fifths: number): number {
   return 0;
 }
 
+// --- Colour, as the board works it out -------------------------------------
+//
+// Everything below mirrors xtmap.c in the firmware, step for step, using the
+// same library (Xentonal). So the colours drawn here are the colours the board
+// lights, byte for byte, and scripts/check-firmware-xt.mjs holds the two to it.
+
 /**
- * The palette and first accidental that colour every key exactly as this
- * generator does, or null if no accidental scheme can.
- *
- * This is what decides whether the boards can generate the colours themselves:
- * the `K` frame carries an accidental scheme and nothing else. A partition
- * scheme qualifies only when it happens to be one — every slice seven wide and
- * a slice starting on F.
+ * A generator reduced to what the board is sent: levels or partitions along
+ * the chain of fifths, with any symmetry written out, the piano scheme spelled
+ * as partitions and wrapped rows as a wrap window. Not limited to what one
+ * frame holds: `colourFrame` checks that.
  */
-export function asAccidentalScheme(
-  generator: GeneratorParams,
-  pitchGen?: Pick<PitchGenerator, "tuning">,
-): Pick<GeneratorParams, "palette" | "startAccidental"> | null {
-  const p = resolveScheme(generator, pitchGen);
-  if (!usesPartitions(p)) return { palette: p.palette, startAccidental: p.startAccidental };
-  if (p.partitions.some((part) => part.width !== 7)) return null;
-  if (mod(partitionStarts(p)[0], 7) !== 0) return null;
-  return {
-    palette: p.partitions.map((part) => part.color),
-    // Partition 0 starts 7·k fifths from F, which is accidental k.
-    startAccidental: partitionStarts(p)[0] / 7,
+export interface ColourScheme {
+  kind: "levels" | "partitions";
+  /** At full brightness. Levels cycle through them; each partition has one. */
+  colours: string[];
+  /** Partitions only: fifths in each. */
+  widths: number[];
+  /** Levels: the accidental given colours[0]. Partitions: where partition 0 starts (F = 0). */
+  start: number;
+  /** Fold the chain into this window before colouring, or null. */
+  wrap: { period: number; origin: number } | null;
+  /** Letters to lighten, a bit each, counted from F as Xentonal counts them. */
+  lighten: number;
+  lightenPct: number;
+  brightness: number;
+}
+
+/** A mask over C D E F G A B (bit 0 = C) as one over F G A B C D E (bit 0 = F). */
+function lettersFromF(pc7Mask: number): number {
+  let out = 0;
+  for (let i = 0; i < 7; i++) if ((pc7Mask >> i) & 1) out |= 1 << ((i + 4) % 7);
+  return out;
+}
+
+export function colourScheme(generator: GeneratorParams, pitchGen: PitchGenerator): ColourScheme {
+  let p = expandSymmetric(generator);
+  if (p.scheme === "piano") {
+    p = {
+      ...p,
+      scheme: "partitions",
+      partitions: pianoPartitions(p.piano ?? DEFAULT_GENERATOR.piano),
+      anchorLetter: 0,
+      anchorPartition: 0,
+    };
+  }
+  const common = {
+    lighten: lettersFromF(lightenMask(p, pitchGen.layout)),
+    lightenPct: Math.round(lightenPercent(p, pitchGen.layout)),
+    brightness: Math.round(p.brightness),
   };
+  if (usesPartitions(p)) {
+    return {
+      ...common,
+      kind: "partitions",
+      colours: p.partitions.map((part) => part.color),
+      widths: p.partitions.map((part) => part.width),
+      start: partitionStarts(p)[0],
+      wrap: null,
+    };
+  }
+  const period = wrapPeriod(p, pitchGen);
+  return {
+    ...common,
+    kind: "levels",
+    colours: p.palette,
+    widths: [],
+    start: p.startAccidental,
+    wrap: period === null ? null : { period, origin: edoWrap(period).origin },
+  };
+}
+
+/** Round to nearest on non-negative integers, as the firmware's round_pct. */
+function roundPct(num: number, den: number): number {
+  return Math.min(255, Math.floor((num + Math.floor(den / 2)) / den));
+}
+
+/** A key's colour under a scheme, as the board lights it. Black where Xentonal refuses. */
+export function schemeColourAt(s: ColourScheme, geo: XtGeometry, x: number, y: number): [number, number, number] {
+  const black: [number, number, number] = [0, 0, 0];
+  const l = geo.layout;
+  const u = l.pitch({ x, y });
+  if (u === null || s.colours.length === 0) return black;
+  const at = geo.mos.chainPosition(u, l.den);
+  if (at === null) return black;
+  let pos: number | null = at.position;
+  if (s.wrap) pos = chainWrap(pos, s.wrap.origin, s.wrap.period);
+  if (pos === null) return black;
+
+  let index: number | null;
+  if (s.kind === "partitions") {
+    index = chainPartition(pos, s.start, s.widths);
+  } else {
+    const level = geo.mos.level(pos);
+    index = level === null ? null : mod(level - s.start, s.colours.length);
+  }
+  if (index === null) return black;
+
+  let lighten = false;
+  if (s.lighten) {
+    const letter = geo.mos.letter(u, l.den);
+    if (letter !== null && letter % l.den === 0) {
+      const n = letter / l.den;
+      lighten = n < 32 && ((s.lighten >>> n) & 1) === 1;
+    }
+  }
+  return parseHex(s.colours[index]).map((c) => {
+    const v = lighten ? roundPct(c * (100 - s.lightenPct) + 255 * s.lightenPct, 100) : c;
+    return roundPct(v * s.brightness, 100);
+  }) as [number, number, number];
 }
 
 /**
  * Colour for one coordinate under a procedural scheme: the colour of the slice
- * of the chain of fifths that the note `pitchGen` puts on that key falls in.
- *
- * The generated pitch, not a pitch override — the board colours itself from
- * parameters, and an override is not one.
+ * of the chain of fifths that the note `pitchGen` puts on that key falls in,
+ * lightened if its letter is a landmark, at the generator's brightness.
  */
 export function generateColorAt(
   generator: GeneratorParams,
@@ -514,22 +567,10 @@ export function generateColorAt(
   x: number,
   y: number,
 ): string {
-  const p = resolveScheme(generator, pitchGen);
-  const pitch = generatePitchAt(pitchGen, x, y);
-  let hex: string;
-  if (usesPartitions(p)) {
-    hex = p.partitions[partitionIndexAt(p, fifthsOf(pitch))].color;
-  } else {
-    const n = Math.max(1, p.palette.length);
-    // Rows outside the palette wrap back through it.
-    hex = p.palette[mod(pitch.accidental - p.startAccidental, n)] ?? "#000000";
-  }
-  if ((lightenMask(p, pitchGen.layout) >> pitch.pc7) & 1) {
-    hex = lightenHex(hex, lightenPercent(p, pitchGen.layout));
-  }
-  return scaleHex(hex, p.brightness);
+  const geo = xtGeometry(pitchGen);
+  if (geo === null) return "#000000";
+  return toHex(schemeColourAt(colourScheme(generator, pitchGen), geo, x, y));
 }
-
 /**
  * Colour of a coordinate under a mapping. Generated schemes are evaluated
  * lazily rather than materialised, so attaching another board needs no
@@ -568,161 +609,59 @@ export function rgbForBoard(
   });
 }
 
-// --- The `K` wire frame ------------------------------------------------------
+// --- The `Y` wire frame ------------------------------------------------------
 
-/** Palette entries the firmware's frame can carry. */
+/** Colours one frame can carry: the palette rows, or the partitions. */
 export const COLORGEN_PAL_MAX = 8;
-/** Partitions the firmware's frame can carry: six colours and six widths fill the palette bytes. */
-export const COLORGEN_PART_MAX = 6;
-const COLORGEN_PART_FLAG = 0x80;
+export const COLORGEN_PART_MAX = 8;
 
-export const COLORGEN_FRAME_LEN = 44; // 'J' + 43 payload bytes
-export const COLORGEN_G_FRAME_LEN = 42; // 'G' + 41, for firmware 0.10.0
-export const COLORGEN_LEGACY_FRAME_LEN = 41; // 'K' + 40, for firmware before 0.10.0
+export const COLOUR_FRAME_LEN = 87; // 'Y' + 86 payload bytes
 
-/** What the attached firmware's colour generator can do. */
-export interface ColorgenCaps {
-  /** 0.9.0: the frame can carry a partition scheme. */
-  partitions: boolean;
-  /** 0.10.0: the `G` frame, with a letter mask and a lighten amount. */
-  lighten: boolean;
-  /** 0.11.0: the `J` frame, which can wrap accidental rows to an EDO. Implies `lighten`. */
-  wrap?: boolean;
-}
-
-/** Everything current firmware can do. */
-export const COLORGEN_CAPS_LATEST: ColorgenCaps = { partitions: true, lighten: true, wrap: true };
+const fitsInt16 = (n: number) => Number.isInteger(n) && n >= -32768 && n <= 32767;
 
 /**
- * The generator parameters, as the firmware wants them — the colour counterpart
- * of `pitchFrame`.
+ * The colour scheme, as the board takes it: 'Y', the pitch map's geometry, then
+ * the scheme (Core/Inc/xtmap.h has the byte layout).
  *
- * 'K' · int16 m00, m01, m10, m11 · int16 aw, ah · int8 start accidental ·
- * u8 palette length · u8 flags · u8 brightness · 8 × RGB, little-endian.
+ * One frame colours every board in the mesh, including one attached later: the
+ * board relays it down the tree, and each evaluates its own keys at their
+ * absolute coordinates. The palette travels at full brightness, because the
+ * board lightens a landmark before it scales, rounding at both steps.
  *
- * Forty bytes replace the 93-per-board table `L` sends, and because the firmware
- * evaluates them at absolute coordinates, one frame colours every board in the
- * mesh — including one attached later, which is the point: the parameters travel
- * down the tree, so a board hot-plugged with no host connected still comes up in
- * the right colours.
- *
- * The six integers of geometry are the pitch generator's own — the same matrix
- * and anchor `P` carries — which is what keeps the board's rows on the notes it
- * plays. The frame is still self-contained, so a board needs no tuning to colour
- * itself. `brightness` does NOT fold into the palette, because the landmark tint is applied per key BEFORE scaling and rounds on the way
- * (see `generateColorAt`), so pre-scaling would shift some channels by a count.
- *
- * The same 40 bytes carry one of two forms, told apart by the top bit of the
- * length byte:
- *
- *   accidental rows   int8 start accidental · u8 palette length · … · 8 × RGB
- *   partitions        int8 origin · u8 0x80 | count · … · 6 × RGB · 6 × u8 width
- *
- * A scheme that IS accidental rows always goes out in the first form, however it
- * was authored, because every firmware since 0.8.0 understands it. The second
- * needs 0.9.0, so it is only built when `caps.partitions` says the board has it. An
- * older board rejects a partition frame outright (it reads the marked length as
- * a palette over 8) and keeps the colours it had.
- *
- * The landmark tint decides the command. Firmware from 0.10.0 takes `G`: the
- * same block with the flags byte as a mask of letters to lighten and one more
- * byte on the end for how far. Before that there is only `K`, whose one flag
- * means "C, D and E, by 35%" — so an older board can be sent parameters only
- * when the landmark is off or is exactly that.
- *
- * Accidental rows wrapped to an EDO go as `J` — the `G` block with two more
- * bytes, the EDO and where its window starts — when the firmware has it (from
- * 0.11.0), so any EDO is generated on the board. Before that they go as the
- * partitions they are, which fits up to 33-EDO.
- *
- * Returns null when the scheme cannot be expressed as parameters: a palette over
- * eight rows, more than six partitions, or partitions or a landmark that the
- * attached firmware predates. The caller falls back to per-board `L` frames.
+ * Null when the scheme does not fit a frame (more than eight colours, a
+ * partition wider than 255, or a brightness outside 1..100%), or for an
+ * unusable tuning. The caller then sends
+ * every board a rendered table (`L`) instead.
  */
-export function colorgenFrame(
-  generator: GeneratorParams,
-  pitchGen: PitchGenerator,
-  caps: ColorgenCaps = { partitions: false, lighten: false },
-): Uint8Array | null {
-  // The board wraps rows itself if it can; otherwise spell them out as runs.
-  const period = caps.wrap ? wrapPeriod(generator, pitchGen) : null;
-  const wrap = period !== null ? { period, origin: edoWrap(period).origin } : null;
-  const g = wrap ? expandSymmetric(generator) : resolveScheme(generator, pitchGen);
-  const partitionsOk = caps.partitions;
-  const letters = lightenMask(g, pitchGen.layout);
-  const amount = lightenPercent(g, pitchGen.layout);
-  const legacyTint = letters === 0 || (letters === 0b0000111 && amount === LIGHTEN_DEFAULT);
-  if (!caps.lighten && !legacyTint) return null;
+export function colourFrame(generator: GeneratorParams, pitchGen: PitchGenerator): Uint8Array | null {
+  const geo = xtGeometry(pitchGen);
+  if (geo === null) return null;
+  const s = colourScheme(generator, pitchGen);
+  const max = s.kind === "partitions" ? COLORGEN_PART_MAX : COLORGEN_PAL_MAX;
+  if (s.colours.length < 1 || s.colours.length > max) return null;
+  if (s.widths.some((w) => !Number.isInteger(w) || w < 1 || w > 255)) return null;
+  if (!fitsInt16(s.start)) return null;
+  // The board takes 1..100% brightness and 0..100% lightening; an imported
+  // preset might hold anything.
+  if (!(s.brightness >= 1 && s.brightness <= 100)) return null;
+  if (!(s.lightenPct >= 0 && s.lightenPct <= 100)) return null;
+  if (s.wrap && (!fitsInt16(s.wrap.origin) || s.wrap.period < 1 || s.wrap.period > 0xffff)) return null;
 
-  let scheme = asAccidentalScheme(g);
-  if (scheme && (scheme.startAccidental < -128 || scheme.startAccidental > 127)) scheme = null;
-  if (scheme && scheme.palette.length > COLORGEN_PAL_MAX) scheme = null;
-  // Not accidental rows the frame can carry; a partition scheme may still fit
-  // (which includes accidental rows authored as six or fewer partitions with a
-  // first accidental out of an int8's reach — not that anyone will).
-  if (!scheme) {
-    if (!partitionsOk || !usesPartitions(g) || g.partitions.length > COLORGEN_PART_MAX) return null;
-    if (g.partitions.some((part) => part.width < 1 || part.width > PARTITION_WIDTH_MAX)) return null;
-  }
-  const p = scheme ? { ...g, ...scheme } : g;
-  if (scheme && p.palette.length < 1) return null;
-
-  // The pitch generator's own matrix, rotation included.
-  const layout = { matrix: layoutMatrix(pitchGen) };
-  const anchor = anchorVec(pitchGen);
-
-  const frame = new Uint8Array(
-    caps.wrap ? COLORGEN_FRAME_LEN : caps.lighten ? COLORGEN_G_FRAME_LEN : COLORGEN_LEGACY_FRAME_LEN,
-  );
-  frame[0] = caps.wrap ? 0x4a : caps.lighten ? 0x47 : 0x4b; // 'J' : 'G' : 'K'
+  const frame = new Uint8Array(COLOUR_FRAME_LEN);
+  frame[0] = 0x59; // 'Y'
   const dv = new DataView(frame.buffer);
-  // Signed: Wicki-Hayden's matrix is (1, −2, 0, −1).
-  dv.setInt16(1, layout.matrix.m00, true);
-  dv.setInt16(3, layout.matrix.m01, true);
-  dv.setInt16(5, layout.matrix.m10, true);
-  dv.setInt16(7, layout.matrix.m11, true);
-  dv.setInt16(9, anchor.w, true);
-  dv.setInt16(11, anchor.h, true);
-  if (caps.lighten) {
-    frame[15] = letters;
-    frame[41] = amount;
-  } else {
-    frame[15] = letters ? 0x01 : 0x00;
-  }
-  frame[16] = Math.round(p.brightness);
-
-  if (!scheme) {
-    // Where partition 0 starts, as the residue nearest zero: the pattern repeats
-    // every `total` fifths, and the total is at most 6 × 31, so it fits an int8.
-    const total = g.partitions.reduce((sum, part) => sum + part.width, 0);
-    let origin = mod(partitionStarts(g)[0], total);
-    if (origin > total / 2) origin -= total;
-    dv.setInt8(13, origin);
-    frame[14] = COLORGEN_PART_FLAG | g.partitions.length;
-    g.partitions.forEach((part, i) => {
-      const [r, gr, b] = parseHex(part.color);
-      frame[17 + i * 3] = r;
-      frame[17 + i * 3 + 1] = gr;
-      frame[17 + i * 3 + 2] = b;
-      frame[17 + COLORGEN_PART_MAX * 3 + i] = part.width;
-    });
-    return frame;
-  }
-
-  dv.setInt8(13, p.startAccidental);
-  frame[14] = p.palette.length;
-  if (wrap) {
-    frame[42] = wrap.period;
-    dv.setInt8(43, wrap.origin);
-  }
-
-  // At FULL brightness: the board scales, so that it can apply the C/D/E tint
-  // first and round exactly where the host does.
-  p.palette.forEach((hex, i) => {
-    const [r, g, b] = parseHex(hex);
-    frame[17 + i * 3] = r;
-    frame[17 + i * 3 + 1] = g;
-    frame[17 + i * 3 + 2] = b;
-  });
+  writeGeometry(dv, 1, geo);
+  const at = 1 + XT_GEOMETRY_LEN;
+  dv.setUint8(at, s.kind === "partitions" ? 1 : 0);
+  dv.setUint8(at + 1, 0); // origin rule: named, so level 0 is the naturals
+  dv.setUint8(at + 2, s.colours.length);
+  dv.setUint8(at + 3, s.brightness);
+  dv.setInt16(at + 4, s.start, true);
+  dv.setUint16(at + 6, s.wrap?.period ?? 0, true);
+  dv.setInt16(at + 8, s.wrap?.origin ?? 0, true);
+  dv.setUint32(at + 10, s.lighten >>> 0, true);
+  dv.setUint8(at + 14, s.lightenPct);
+  s.colours.forEach((hex, i) => frame.set(parseHex(hex), at + 16 + i * 3));
+  s.widths.forEach((w, i) => dv.setUint8(at + 16 + COLORGEN_PART_MAX * 3 + i, w));
   return frame;
 }

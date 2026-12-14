@@ -209,7 +209,7 @@ interface on the same USB-C port:
 
 | Command | Effect |
 |---------|--------|
-| `i`     | Info line: firmware version, measured scan Hz, stream state, `cmode=proc\|expl`, and which maps are in use: `pmap=q\|xt cmap=j\|xt` |
+| `i`     | Info line: firmware version, measured scan Hz, stream state, the pitch map in brief (`tuning=18\31 gen=… period=… depth=… ref=…`, cents as millicents), `cmode=proc\|expl` |
 | `s` / `x` | Start / stop streaming scan frames |
 | `d<N>`  | Stream every Nth scan (default 2) |
 | `l`     | Toggle the LED velocity feedback (off for clean noise measurements) |
@@ -222,13 +222,11 @@ interface on the same USB-C port:
 | `B!`    | Reboot into the USB DFU bootloader (two bytes, so a stray character can't misfire) |
 | `C` + 93 bytes | Set all LED background colors: 31 × RGB, LED-chain order (a stalled frame aborts after 200 ms) |
 | `O` + 7 bytes | Set the **MIDI output mode** (0.12.0): `u8` mode (0 MPE, 1 mapped) then `int16` a, b, c. Mapped sends each key as note `v = a·x + b·y + c` with no pitch bend, for synths tuned by Scala files; values past 0–127 go out on further channels in banks of 128 (bank 0 on channel 1, +1 on 2, −1 on 3 …). Held in RAM; a board that has not heard from the companion plays MPE |
-| `X` + 42 bytes | Set the **Xentonal pitch map** (0.13.0): any rank-2 tuning, MOS and layout. Layout in [`xtmap.h`](Core/Inc/xtmap.h); see [Xentonal pitch and colour](#xentonal-pitch-and-colour). Validated; replaces a `Q` map until the next `Q` |
-| `Y` + 86 bytes | Set the **Xentonal colour map** (0.13.0): levels or partitions along the generator chain, for any tuning and layout. Layout in [`xtmap.h`](Core/Inc/xtmap.h). Validated, and propagated down the mesh; replaces a `J` map until the next `J` |
-| `Q` + 20 bytes | Set the pitch map with a **concert pitch** (0.10.0): the `P` block below, then `int32` offset in millicents added to every key. Validated before it is installed |
-| `P` + 16 bytes | Set the pitch map (an offset of zero): `int32` fifth in millicents, `int16` m00 m01 m10 m11 (grid → `(w, h)` basis change), `int16` anchor w, h. Little-endian, validated before it is installed |
-| `J` + 43 bytes | Set the **colour generator** (0.11.0): the `G` block below, then `u8` EDO and `int8` window start for **wrapping accidental rows to an EDO** (0 = no wrap; accidental rows only). Validated, and propagated down the mesh |
-| `G` + 41 bytes | The colour generator as it was in 0.10.0, still accepted and upgraded on the way in (no wrap): the `K` block below with its flags byte as a mask of letters to lighten (C D E F G A B = bits 0–6) and one more byte, how far toward white, 0–100. Validated, and propagated down the mesh |
-| `K` + 40 bytes | The colour generator as it was before 0.10.0, still accepted and upgraded on the way in (its one flag becomes "C, D and E by 35%"): `int16` m00 m01 m10 m11, `int16` anchor w, h, `int8` start accidental, `u8` palette length, `u8` flags, `u8` brightness percent, then 8 × RGB. Since 0.9.0 the length byte may instead be `0x80 \| count` for a **partition scheme**: the `int8` is then the origin and the palette bytes hold 6 × RGB followed by 6 × `u8` width. Little-endian, validated, and propagated down the mesh |
+| `X` + 42 bytes | Set the **pitch map** (0.13.0): any rank-2 tuning, MOS and layout, and the concert pitch. Layout in [`xtmap.h`](Core/Inc/xtmap.h); see [Pitch and colour](#pitch-and-colour). Validated before it is installed |
+| `Y` + 86 bytes | Set the **colour map** (0.13.0): levels or partitions along the generator chain, for any tuning and layout. Layout in [`xtmap.h`](Core/Inc/xtmap.h). Validated, and propagated down the mesh |
+
+`P`, `Q`, `K`, `G` and `J`, the meantone pitch and colour frames that came
+before `X` and `Y`, were removed in 0.14.0.
 
 Scan frame format: `A5 5A 01` · `u32 t_µs` · `31×u16 raw` · `u8 checksum`
 (little-endian; checksum = byte sum of the payload).
@@ -352,53 +350,30 @@ hand-written in `USB_DEVICE/App/usbd_composite.c` (CubeMX only generates
 single-class devices); CDC keeps its original endpoints and its app-layer API,
 so the companion protocol was unaffected.
 
-The pitch map is **nine numbers pushed over `P`** and held in RAM. Two things
-are kept apart, because they are independent:
-
-A **layout** is a 2×2 integer basis change from the board's grid axes into
-meantonal's `(w, h)` — whole tones and diatonic semitones. The board's axial
-grid *already is* that basis (`+x` a whole tone, `+y` a diatonic semitone), so
-**Bosanquet is the identity** and only the anchor is left to choose.
-**Wicki-Hayden** is meantonal's `WICKI_FROM` composed with a vertical flip of
-the board, `w = x - 2y, h = -y`, i.e. the matrix `(1, -2, 0, -1)` — note that a
-vertical flip in a skewed axial basis is `(x, y) -> (x + y, -y)`, not `(x, -y)`;
-plain negation breaks hex adjacency and turns one diagonal into a major 6th.
-The **Harmonic Table** is Wicki-Hayden with the whole-tone axis exchanged for a
-major third `(2, 0)`, the fifth staying up-right: `w = 2x - y, h = -y`, the
-matrix `(2, -1, 0, -1)`, which leaves a minor third up-left. Its determinant is
-−2, so it reaches only every other point of `(w, h)` — outside 12-TET it has no
-exact whole tones or octaves, which is the layout rather than a defect.
-Because a layout lives in pitch space, it means the same thing in every tuning.
-
-A **tuning** is *one* number: the width of its fifth. Every tuning in the
-meantone family is determined by it, so cents are linear in it —
+The pitch map is **one `X` frame**, 42 bytes held in RAM, and the board works
+each key's pitch out from it with Xentonal; [Pitch and colour](#pitch-and-colour)
+has the details. In short: a tuning is a period and a generator (an octave and a
+fifth, for the meantone tunings the companion offers today), a scale is the MOS
+those two make (the diatonic), and a layout says how many scale steps each grid
+direction moves. Every key is evaluated at its absolute coordinate, so one frame
+covers every board in the mesh, and then
 
 ```
-(w, h) = M·(x, y) + anchor
-cents  = fifth·(2w - 5h) + 1200·(3h - w)      meantonal's GENERATORS_TO, written out
-note   = round(cents / 100)                   nearest 12-EDO MIDI note
-bend   = 8192 + round((cents - note*100) * 8192 / 4800)
+cents  = reference + Xentonal's cents for the key   (float32)
+note   = floor(cents / 100 + 0.5)                   nearest 12-EDO MIDI note
+bend   = 8192 + floor((cents - note*100) * 8192 / 4800 + 0.5)
 ```
 
-— and an EDO is just one way to pick the fifth, `round(log2(1.5)·edo)·1200/edo`.
-That is why there is no per-EDO step lattice and no per-key table here: 16 bytes
-of parameters retune the whole instrument, evaluated at absolute coordinates so
-one frame covers every board in the mesh. The firmware carries `cents` in
-**millicents** to stay in integers; MIDI wants a note number and a bend, never a
-frequency, so no floating point is needed anywhere.
+`reference` is the frame's last field: how far F4, Xentonal's reference pitch,
+sits above MIDI note 0, which is also where the **concert pitch** goes. "A4 = 440
+Hz" in 31-EDO is the shift that brings that tuning's A4 onto 440; the companion
+works it out (`referenceOffsetCents` in `tuning.ts`) and folds it in. A key
+outside MIDI's 0–127 is silent, and counted as `nopitch=` on the `INFO` line.
 
-The default is **Bosanquet in 31-EDO with D4 on the centre key** — fifth 696774
-millicents, identity matrix, anchor (23, 7) — which is **byte-identical to the
-hardcoded formula it replaced** for every key, so a board that never hears from
-the companion sounds exactly as it always did.
-
-**Concert pitch** (0.10.0). The formula puts every C exactly on a 12-TET C —
-C4 = 261.63 Hz — whatever the tuning, which fixes the reference at one note and
-one frequency. `Q` is `P` with one more `int32`: an offset in millicents added
-to every key before it is split into note and bend. "A4 = 440 Hz" in 31-EDO is
-the offset that brings that tuning's A4 onto 440; the companion works it out
-(`referenceOffsetCents` in `tuning.ts`) and the board just adds it. `P` is still
-accepted and means zero. The `INFO` line reports it as `offset=`.
+The board boots on **Bosanquet in 31-EDO with D4 on the centre key**, built in
+as `XTMAP_DEFAULT_PITCH`: the companion's default preset, byte for byte, and
+note for note what the board played before Xentonal, so a board that never
+hears from the companion sounds as it always did.
 
 **Scala output** (0.12.0). Synths that do not speak MPE can still play Miso's
 tunings if they load a Scala scale (.scl) and keyboard mapping (.kbm): each MIDI
@@ -415,7 +390,7 @@ everything sounding; entering mapped mode turns the MPE zone off and centres
 pitch bend on every channel. The `INFO` line reports it as `omode=` and counts
 refused frames as `oreject=`.
 
-`P` needs no mesh propagation, and deliberately gets none: MIDI is generated
+`X` needs no mesh propagation, and deliberately gets none: MIDI is generated
 only by the USB-connected board, which already plays every key in the grid from
 absolute coordinates (`Miso_EmitKeyDown`), so the master is the only board that
 needs a tuning at all. Broadcasting would only create a way for a child's copy
@@ -425,12 +400,11 @@ Retuning under a held key is safe without special handling: `mpe_voice_t` caches
 each voice's note number precisely so a note-off sends the note that was
 actually started.
 
-The music theory lives in the companion's `src/lib/tuning.ts`, which asks
-[meantonal](https://meantonal.org/) rather than reimplementing the firmware's
-arithmetic — so when the MIDI monitor finds them agreeing, that means the push
-arrived and was applied. That the two agree at all is held by
-[`check-firmware-pitch.py`](companion/scripts/check-firmware-pitch.py); see
-[Cross-checks](#cross-checks).
+The companion works every key out with the same library, Xentonal's TypeScript
+port, in the same float32 steps, so the two agree to the bit — held by
+[`check-firmware-xt.mjs`](companion/scripts/check-firmware-xt.mjs); see
+[Cross-checks](#cross-checks). When the MIDI monitor finds them agreeing, that
+means the push arrived and was applied.
 
 Output is **MPE lower zone** — master channel 1, member channels 2–16, so 15
 simultaneous notes each with their own pitch bend carrying the microtonal
@@ -440,7 +414,7 @@ so notes never start out of tune, and channels are allocated least-recently-
 used, stealing the oldest voice when all 15 are busy.
 
 The companion's **MIDI tab** monitors this over Web MIDI and checks each
-received note against what meantonal says that key should sound.
+received note against what that key should sound.
 
 ### After regenerating code with CubeMX
 
@@ -719,7 +693,7 @@ timeout covers boards further away.
 |---------|--------|
 | `T` | Dump topology: own offset/depth/role, port roles, known boards (each with the colour generator it holds), the held colour generator, counters |
 | `L` + `int16 x`, `int16 y`, 93 bytes | Set colours on the board at that grid origin, wherever it is in the mesh |
-| `K` + 40 bytes | Set the colour generator for the **whole grid**; beaconed down the tree, each board evaluating its own keys |
+| `Y` + 86 bytes | Set the colour map for the **whole grid**; beaconed down the tree, each board evaluating its own keys |
 
 `C` keeps its exact meaning ("this board"), so the companion needs no change.
 `EV` lines gained trailing `x=` and `y=` fields; the existing prefix is
@@ -745,86 +719,51 @@ grid used to sit there wrong until the companion pushed again — and with no
 companion connected, it stayed wrong. The colour path had no acknowledgement and
 no retry either, so a frame dropped by a full TX ring was simply lost.
 
-`K` fixes this the way `P` fixed tuning: **40 bytes of generator parameters
-instead of a table**. A key's colour is the palette entry for the accidental of
-the note that lands on it, and the accidental follows from the absolute
-coordinate, so one small block covers a grid of any size and each board works out
-its own 31 keys. The maths the board needs on top of `pitch_for_xy`'s `(w, h)` is
-three lines, taken from meantonal:
+`Y` fixes this the way `X` does for tuning: **86 bytes of parameters instead of
+a table**. A key's colour follows from the note that lands on it, and that note
+from the absolute coordinate, so one block covers a grid of any size and each
+board works out its own 31 keys. The block starts with the same geometry as `X`
+(the tuning, the scale, the layout and its anchor) and then says how to colour
+the **chain of generators**, the chain of fifths in a meantone tuning, where a
+note's position counts fifths from F (F = 0, C = 1 … B = 6, F♯ = 7):
 
-    chroma     = 2w - 5h
-    accidental = floor((chroma + 1) / 7)      the Bosanquet row
-    pc7        = mod7(w + h)                  letter index, C D E = 0 1 2
+- **Levels**: a note's level is how many times it has been raised or lowered
+  from its natural (its accidental, for a diatonic scale), and the colours cycle
+  through the levels from a given start.
+- **Partitions**: the chain is cut into runs of given widths that repeat end to
+  end. Runs of seven from F are the accidental rows again; seven then five is the
+  usual two-colour scheme, repeating every twelve fifths.
 
-A tuning is not involved, because an accidental is a *spelling*: the same colours
-mean the same thing in every tuning, which is why `K` and `P` are independent.
+Either way it can first be **wrapped to an EDO**: in an EDO of P notes the chain
+repeats every P fifths, so a note spelled far enough out is the same note as one
+nearer in, and the board brings each position into one window of P fifths before
+colouring it. The companion picks the window, the naturals in the middle, and
+sends P and where it starts. Last, a **landmark tint** lightens chosen letters
+toward white by a percentage (C, D and E under Wicki-Hayden; one letter under
+Bosanquet), and the whole result is scaled to a brightness. Up to eight colours
+fit; the companion sends anything larger as per-board `L` frames. The byte layout
+is in [`xtmap.h`](Core/Inc/xtmap.h), and `T` reports the block as `MESH cgen
+seq=… tuning=… depth=… K=… V=… anchor=… scheme=… n=…`.
 
-Accidental rows are one instance of something more general, which 0.9.0 added.
-`chroma + 1` is a note's position on the chain of fifths (F = 0, C = 1 … B = 6,
-F♯ = 7), and a colour scheme is a **partition** of that chain into consecutive
-runs that repeat end to end:
+The tuning matters to colour only through the layout: a level or a partition is a
+*spelling*, so the same colours mean the same thing in every tuning.
 
-    pos   = mod(chroma + 1 - origin, sum of widths)
-    index = the run that pos falls in
-
-Runs of seven starting on F are the accidental rows; seven then five is the usual
-two-row scheme, repeating every twelve fifths. The same 40 bytes carry either
-form, told apart by the top bit of the length byte:
-
-| | byte 12 | byte 13 | bytes 16–39 |
-|---|---|---|---|
-| accidental rows | `int8` first accidental | palette length, 1–8 | 8 × RGB |
-| partitions | `int8` origin | `0x80 \| count`, count 1–6 | 6 × RGB, then 6 × `u8` width (1–31) |
-
-The frame did not grow, so the mesh relay, which treats it as 40 opaque bytes, is
-unchanged. Putting the marker in the length byte is deliberate: firmware before
-0.9.0 reads it as a palette longer than eight and **rejects** the frame, so an
-older board in a mixed grid keeps the colours it had rather than painting widths
-as colours. Six partitions is what fits; the companion sends anything larger as
-per-board `L` frames.
-
-0.10.0 generalised the **landmark tint**. It was one flag — lighten C, D and E by
-a fixed 35% — which suits Wicki-Hayden, where those are the left half of each
-row, and nothing else. It is now a mask of which letters to lighten (`pc7`, C D E
-F G A B = bits 0–6) and how far toward white, 0–100%. A mask and a percent did
-not fit the 40 bytes, so the block grew to 41 and is sent as **`G`**: the same
-layout as `K`, with byte 14 the mask and byte 40 the percent. `K` is still
-accepted and upgraded in place (`colorgen_upgrade_legacy`), so older tooling
-keeps working.
-
-The mesh relays the 41-byte block. Mixed grids degrade rather than break: a
-0.10.0 board under an older parent upgrades the 40 bytes it is beaconed, and an
-older board under a 0.10.0 parent reads the first 40 of 41 — right in everything
-but the tint, where it sees only whether C is in the mask.
-
-0.11.0 added **wrapping accidental rows to an EDO**. In an EDO of P notes the
-chain of fifths repeats every P fifths, so a note spelled far enough out is the
-same note as one nearer in. Wrapped, the board brings each position into one
-window of P fifths before taking its accidental:
-
-    fifths' = origin + mod(fifths - origin, P)
-
-The companion picks the window — the naturals in the middle, a partial row at
-each end — and sends P and its first position; the board only does the
-arithmetic. Two more bytes, so the block is 43 and is sent as **`J`**; `K` and
-`G` are still accepted and upgraded in place (`colorgen_upgrade`), and the mesh
-upgrades a 40- or 41-byte beacon from an older parent the same way. An older
-child under a 0.11.0 parent reads the leading bytes and shows the rows
-unwrapped. `T` reports it as `wrap=P@origin`.
-
-Unlike `P`, which deliberately gets no propagation — only the master sounds notes
-— `K` travels **down the whole tree**, because every board lights its own LEDs.
-It is beaconed to children every second, carrying a sequence number bumped
-whenever the master installs a new set. The repetition is what makes the path
-reliable with no ack anywhere: a lost frame self-heals, and a child that has just
-come `LINK_UP` is served without anything tracking whether it was told.
+Unlike `X`, which deliberately gets no propagation — only the master sounds notes
+— `Y` travels **down the whole tree**, because every board lights its own LEDs.
+It is beaconed to children every second as `LINK_MSG_COLORGEN` (`0x18`), carrying
+a sequence number bumped whenever the master installs a new set. The repetition
+is what makes the path reliable with no ack anywhere: a lost frame self-heals,
+and a child that has just come `LINK_UP` is served without anything tracking
+whether it was told. (The message type is new in 0.13.0: `0x17` carried the
+meantone block before, and is not reused, so a board on older firmware ignores
+today's block rather than misreading it.)
 
 Two invariants hold the rest of it together.
 
 **A board applies a beacon only when the seq differs from the one it holds.** A
 board hand-painted by `L` since the last push would otherwise be repainted a
 second later. `L` marks that board `cmode=expl` without touching the seq, so the
-beacon passes over it; the companion pushes `K` first, then `L` only for boards
+beacon passes over it; the companion pushes `Y` first, then `L` only for boards
 carrying overrides, so the paint lands on top of the generated base.
 
 Whether a push actually arrived is visible rather than inferred. Every board
@@ -837,7 +776,7 @@ reports the generator seq it holds in its `KEYSTATE`, and `T` prints it per boar
 | `old` | the board never reported, so it predates 0.8.0 and cannot receive one at all — flash it |
 
 The distinction between the last two matters: they look identical on the LEDs (the
-board sits in its compiled-in pattern) and have completely different causes. The
+board sits in its built-in pattern) and have completely different causes. The
 byte is appended to `KEYSTATE`, and the length check on receive still accepts the
 old 12, so a pre-0.8.0 board keeps working and simply never reports one.
 
@@ -847,21 +786,18 @@ another, the master's seq is untouched and nothing else would repaint it; but a
 link that merely dropped and came back in the same place repaints nothing, which
 is what lets hand-painted keys survive a flaky connector.
 
-The default parameters are **byte-identical to the hardcoded pattern they
-replaced**, for all 31 keys, so flashing this firmware cannot change how a board
-looks until something pushes a `K`. That is asserted, not asserted-by-comment —
-[`check-firmware-colors.py`](companion/scripts/check-firmware-colors.py) holds
-this generator to it, and note what that script does *not* contain, unlike its
-pitch counterpart: any copy of the firmware's arithmetic. It diffs against the
-companion's real authoring path, so a pass means the two implementations agree
-rather than that two transcriptions of one formula match. See
-[Cross-checks](#cross-checks).
+A board boots on **built-in defaults**, `XTMAP_DEFAULT_COLOUR`: rows of red,
+orange, yellow, green and blue from double flats up, at 10% brightness. They are
+the companion's default preset byte for byte —
+[`check-firmware-xt.mjs`](companion/scripts/check-firmware-xt.mjs) asserts it —
+and key for key the pattern the board has always shown, which `tools/test_xtmap.c`
+asserts against the arithmetic it replaced. See [Cross-checks](#cross-checks).
 
-One rounding subtlety is load-bearing enough to be worth naming. The C/D/E tint
-is applied per key *before* brightness scaling and rounds on the way, so
+One rounding subtlety is load-bearing enough to be worth naming. The landmark
+tint is applied per key *before* brightness scaling and rounds on the way, so
 brightness cannot be folded into the palette on the host — the palette travels at
 full brightness and the board scales it. Reversing the two steps shifts some
-channels by a count, which the cross-check catches on 6,240 of its cases.
+channels by a count.
 
 ### Verified on hardware
 
@@ -962,18 +898,19 @@ a child now waits for its colours before starting, but it starts as soon as they
 arrive rather than on a deadline shared with its siblings, so a wide grid still
 shows several parallel sweeps rather than one crossing the whole instrument. A
 mesh-wide version would have to agree a start tick across the tree. And it plays
-at boot only — pushing a new colour map over `C`/`L`/`K` still swaps in place.
+at boot only — pushing a new colour map over `C`/`L`/`Y` still swaps in place.
 `boot_wave_play()` reads `led_background[]` live, so re-triggering it on a colour
 push is one call if that turns out to be wanted.
 
-## Xentonal pitch and colour
+## Pitch and colour
 
-`Q` and `J` describe one kind of scale: the meantone diatonic, with an octave of
-exactly 1200 cents, in `(w, h)` coordinates. 0.13.0 adds a second pair of maps
-that describe any rank-2 tuning: any period, any generator, any MOS depth and any
-layout. They are worked out by [Xentonal](#where-xentonal-comes-from), a small C
-library that both the board and (soon) the companion use, so the two sides run
-the same maths rather than two transcriptions of it.
+A board's pitch and colour maps are two blocks of parameters, worked out per key
+by [Xentonal](#where-xentonal-comes-from), a small C library for rank-2
+temperaments and MOS scales. The companion runs the same library, in
+TypeScript, so the two sides run the same maths rather than two transcriptions
+of it. Between them the blocks describe any rank-2 tuning: any period, any
+generator, any MOS depth and any layout. (The companion offers the meantone
+diatonic today, an octave and a fifth at depth 4, the seven-note scale.)
 
 - **`X` (42 bytes) is the pitch map.** It holds a tuning (exact `steps\edo`, or
   a generator in cents), a depth, a layout (two key vectors and the steps they
@@ -989,24 +926,27 @@ the same maths rather than two transcriptions of it.
 The byte layouts are documented in [`Core/Inc/xtmap.h`](Core/Inc/xtmap.h), next
 to the code that reads them, in [`Core/Src/xtmap.c`](Core/Src/xtmap.c).
 
-**Whichever of a pair arrived last is in use.** A `Y` replaces the `J` colours
-and a later `J` brings them back, and likewise `X` and `Q`. A board boots on
-the `Q` and `J` defaults, as before, so flashing 0.13.0 changes nothing until
-something sends an `X` or `Y`. `i` reports which is in use: `pmap=q|xt` and
-`cmap=j|xt`. A refused `X` counts toward `preject` and a refused `Y` toward
-`kreject`, as the frames they stand in for would.
+**A board boots on built-in blocks**, `XTMAP_DEFAULT_PITCH` and
+`XTMAP_DEFAULT_COLOUR` (installed by `xtmap_init`): Bosanquet in 31-EDO with D4
+on the centre key, and the five-row palette. They are the companion's default
+preset byte for byte, so a board plays and lights correctly having never met
+the app. A refused `X` counts toward `preject` on the `INFO` line, a refused `Y`
+toward `kreject`, and the board keeps the map it had.
 
-**The colour map crosses the mesh as its own message**, `LINK_MSG_COLORGEN_XT`
-(`0x18`), carrying the same seq as a `J` block and handled the same way: beacons,
-repaint on a move, and an `L` left alone until the next push. A board older than
-0.13.0 doesn't know the message and ignores it, so in a mixed grid it keeps the
-colours it had rather than misreading the block. `T` prints a Xentonal block's
-geometry on its `MESH cgen` line (`xt tuning=steps\edo depth= K= V= anchor=`).
+**The colour map crosses the mesh** as `LINK_MSG_COLORGEN` (`0x18`): beacons,
+repaint on a move, and an `L` left alone until the next push, as described in
+[Colours are parameters too](#colours-are-parameters-too-and-they-propagate).
 
-Both blocks carry the whole geometry. That is deliberate, and the same choice
-`Q` and `J` made. Only the master sounds notes, so pitch stops there, while
-colour goes to every board. A board must be able to colour itself from the one
-block it receives.
+Both blocks carry the whole geometry. That is deliberate: only the master sounds
+notes, so pitch stops there, while colour goes to every board, and a board must
+be able to colour itself from the one block it receives.
+
+**History.** 0.13.0 added `X` and `Y` alongside the meantone frames that came
+before them: `P` and `Q` for pitch, `K`, `G` and `J` for colour, which worked in
+meantonal's `(w, h)` coordinates with integer arithmetic. 0.14.0 removed those,
+their upgrade paths and the old mesh message (`0x17`), and the built-in
+defaults moved to `X` and `Y`; the host test checks that the board plays and
+shows exactly what it did under the old defaults.
 
 ### Floats, to the bit
 
@@ -1043,8 +983,9 @@ when it regenerates `Debug/`. A `Debug/` folder generated before 0.13.0 needs
     cc -std=gnu11 -O1 -ffp-contract=off -Wall -Wextra -I Core/Inc \
        -o /tmp/test_xtmap tools/test_xtmap.c Core/Src/xtmap.c -lm && /tmp/test_xtmap
 
-Its main check is old against new. Any `Q` or `J` map can be restated as an `X`
-or `Y` block, and the two must agree on every key of an 81 × 81 grid:
+Its main check is old against new. Any map the removed `Q` and `J` frames could
+describe can be restated as an `X` or `Y` block, and the two must agree on every
+key of an 81 × 81 grid:
 - **Pitch** within 0.01 cents. The MIDI note is identical, and the bend is
   within one count, which is the old map's own rounding of the fifth to
   millicents.
@@ -1053,35 +994,34 @@ or `Y` block, and the two must agree on every key of an 81 × 81 grid:
 It covers four tunings (12-, 19- and 31-EDO, and ¼-comma in cents), five old
 layouts including Wicki-Hayden and a sublattice, three sets of key vectors, and
 nine colour schemes: rows, lightened letters, EDO wraps, the piano scheme, and
-partitions. It also checks a non-octave tuning, each origin rule on a half-step
-layout where they differ, lightening keys between letters, and twenty-one
-blocks that must be refused. All 1.2 million checks pass, and the test catches
-each of fourteen deliberate bugs planted in `xtmap.c`.
+partitions. It also checks that the built-in defaults reproduce the old boot
+pattern and tuning on every key, a non-octave tuning, each origin rule on a
+half-step layout where they differ, lightening keys between letters, and
+twenty-one blocks that must be refused. All 1.2 million checks pass, and the
+test catches each of fourteen deliberate bugs planted in `xtmap.c`.
 
-The old maps are restated in the test from `main.c`. Unlike the companion's
-cross-checks, it doesn't extract them, so a change to `pitch_for_xy` or
-`colorgen_for_xy` won't show here. Those still have
-[their own checks](#cross-checks).
+The old maps, `pitch_for_xy` and `colorgen_for_xy`, are kept in the test as
+they were in `main.c` before 0.14.0, as the reference for that comparison.
 
 ## Companion app
 
 A companion webapp lives in [`companion/`](companion/README.md) and talks to the
 board over the CDC port documented above. It is the authoring tool for the two
-things the firmware holds as parameters rather than tables — the pitch map (`P`)
-and the colour generator (`K`) — and it is also the diagnostic front end for the
+things the firmware holds as parameters rather than tables — the pitch map (`X`)
+and the colour map (`Y`) — and it is also the diagnostic front end for the
 sensor stream, showing live per-key levels, per-key noise statistics and captured
 press waveforms.
 
 Three reasons the firmware side cares about it:
 
 - **It is where a tuning or a colour scheme comes from.** The board ships with
-  defaults that are byte-identical to the hardcoded patterns they replaced, so it
-  plays and lights correctly having never met the app; but every change to either
-  arrives as a `P` or `K` frame from here.
+  defaults that are the app's own default preset, so it plays and lights
+  correctly having never met the app; but every change to either arrives as an
+  `X` or `Y` frame from here.
 - **It is grid-aware.** It polls `T` once a second, models the mesh, and pushes
   colours addressed to boards by their absolute grid origin. A tiled set renders
   as the single continuous instrument it is.
-- **It carries the only automated check on this firmware's arithmetic.** See
+- **It carries the main automated check on this firmware's arithmetic.** See
   [Cross-checks](#cross-checks) below.
 
 It refuses to send commands a board is too old to understand — see
@@ -1093,31 +1033,31 @@ stores, and how it is built.
 
 ### Cross-checks
 
-The firmware's pitch and colour arithmetic each exist a second time, in
+The firmware's pitch, colour and Scala arithmetic each exist a second time, in
 TypeScript, on the other side of the wire. Two scripts in the companion hold the
-two implementations to each other by extracting this repository's C **verbatim**,
-compiling it on the host, and diffing it against the app:
+two implementations to each other by compiling this repository's C on the host,
+unchanged, and diffing it against the app:
 
-| Script | Extracts from `main.c` | Proves |
+| Script | Compiles | Proves |
 |---|---|---|
-| [`companion/scripts/check-firmware-pitch.py`](companion/scripts/check-firmware-pitch.py) | `div_round`, `pitch_for_xy`, `pitch_params_apply` | 20,088 cases over nine tunings × three layouts × six concert-pitch offsets × a four-board grid agree with the app, and the 31-EDO default is byte-identical to the step-lattice formula it replaced (124 keys) |
-| [`companion/scripts/check-firmware-colors.py`](companion/scripts/check-firmware-colors.py) | `colorgen_params_t`, `floor_div`, `mod_pos`, `round_pct`, `colorgen_for_xy`, `colorgen_params_apply`, `colorgen_upgrade` | 258,912 cases over 2,088 generators × a four-board grid — accidental rows plain, symmetric and wrapped to EDOs from 5 to 90, partition schemes, the piano scheme and landmark tints — agree with the app, the default generator is byte-identical to `fill_bosanquet()` (31 keys), and twenty-two frames are accepted, refused or upgraded as intended |
-| [`companion/scripts/check-firmware-scala.py`](companion/scripts/check-firmware-scala.py) | `output_params_t`, `mapped_channel`, `mapped_for_xy`, `output_params_apply` | 44,640 keys over 360 mappings (EDOs 5 to 72 × three layouts × six rotations × two anchors) × a four-board grid send the channel and note the app expects, and malformed `O` frames are refused |
+| [`companion/scripts/check-firmware-xt.mjs`](companion/scripts/check-firmware-xt.mjs) | `xtmap.c` and `xentonal.h`, whole | every key of every frame the app builds — each offered tuning × three layouts × six rotations × three anchors and concert pitches, two bend ranges, nine colour schemes — agrees **bit for bit**: the float32 cents, the note, the bend and the colour. 1,856,250 keys of pitch and 3,004,155 of colour. The board accepts every frame, and its built-in defaults are the app's default preset byte for byte |
+| [`companion/scripts/check-firmware-scala.py`](companion/scripts/check-firmware-scala.py) | `output_params_t`, `mapped_channel`, `mapped_for_xy`, `output_params_apply`, extracted **verbatim** from `main.c` | 40,176 keys over 324 mappings (EDOs 7 to 72 × three layouts × six rotations × two anchors) × a four-board grid send the channel and note the app expects, and malformed `O` frames are refused |
 
-Both run from the companion, and both need `clang` and Node 24:
+Both run from the companion, with Node 24 and a C compiler (`check:scala` also
+needs `python3` and `clang`):
 
-    cd companion && npm run check:firmware && npm run check:colors
+    cd companion && npm run check:firmware && npm run check:scala
 
 They matter because nothing at runtime can tell you the two sides agree. A board
 plays a note; without these there is no way to know it is the note the app
-intended. **Run them after any change to `pitch_for_xy`, `colorgen_for_xy`, their
-`_apply` validators, or the `P`/`K` frame layouts** — a change on either side
-that the other does not match is exactly what they exist to catch.
+intended. **Run them after any change to `xtmap.c`, `xtmap.h`, the synced
+`xentonal.h`, `mapped_for_xy`, or the `X`/`Y`/`O` frame layouts** — a change on
+either side that the other does not match is exactly what they exist to catch.
 
 They are also the reason the companion lives in this repository. Extracting it
 was tried, in `3db6f26`, and reverted: six of the eight commits that had ever
 touched the companion also touched firmware source, and the split left these
-scripts unable to find `main.c`.
+scripts unable to find the firmware's source.
 
 ### One duplication nothing checks
 

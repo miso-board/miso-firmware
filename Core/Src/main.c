@@ -68,43 +68,28 @@ _Static_assert(NUM_SENSORS == MESH_SENSORS,
 #define STREAM_MAGIC1       0x5A
 #define FRAME_TYPE_SCAN     0x01
 #define STREAM_DECIM_DEFAULT 2u    // stream every Nth scan
-#define FW_VERSION          "miso 0.13.0"
+#define FW_VERSION          "miso 0.14.0"
 #define GLOW_TARGET         200u   // max channel a held key's color is lifted toward at vel 127
 #define COLOR_RX_TIMEOUT_MS 200u   // abort a half-received 'C' color frame after this
 
 // --- MIDI / MPE ---------------------------------------------------------
-// The pitch map is nine numbers, pushed by the companion over 'P' and held in
-// RAM. meantonal represents a pitch as (w, h) = whole steps and diatonic
-// semitones above C-1, and a LAYOUT is a 2x2 integer basis change from this
-// board's grid axes into those: identity is Bosanquet (+x a whole tone, +y a
-// diatonic semitone), and (1,-2,0,-1) is Wicki-Hayden.
+// --- Pitch and colour --------------------------------------------------------
+// Both are parameters, not tables, worked out per key by Xentonal (xtmap.c),
+// for any rank-2 tuning, MOS and layout:
 //
-// A TUNING is one number, the width of the fifth, because every tuning in the
-// meantone family is determined by it -- an EDO is just one way to choose it.
-// That is why no per-EDO step lattice and no per-key table are needed here:
+//   'X' + 42 bytes   the pitch map: a tuning, a layout, an anchor, and the
+//                    reference pitch's cents above MIDI note 0
+//   'Y' + 86 bytes   the colour map: the same geometry, then levels or
+//                    partitions along the chain of generators
 //
-//   cents(w, h) = fifth*(2w - 5h) + 1200*(3h - w)
+// The byte layouts are in xtmap.h. Each is evaluated at an ABSOLUTE grid
+// coordinate, so one frame covers a grid of any size: the master plays every
+// key from 'X', and 'Y' travels down the mesh so each board colours its own.
+// A board boots on built-in defaults (xtmap_init), which are the companion's
+// default preset, so it plays and lights correctly having never met the app.
 //
-// carried in MILLICENTS so it stays integer. The authoring-side source of truth
-// is companion/src/lib/tuning.ts, which asks meantonal instead; the two are
-// cross-checked by companion/scripts/check-tuning.mjs.
-#define TUNE_W0             23     // default anchor: puts D4 on the centre key (3,3)
-#define TUNE_H0             7
-#define TUNE_FIFTH_DEFAULT  696774 // 31-EDO: round(18 * 1200 / 31) millicents
-#define TUNE_FIFTH_MIN      685714 // below this a fifth has no diatonic scale
-#define TUNE_FIFTH_MAX      720000 // above this likewise
-#define TUNE_MATRIX_MAX     64     // sanity bound on a pushed basis change
-#define TUNE_ANCHOR_MAX     4096   // sanity bound on a pushed anchor
-// 0.10.0 added a CONCERT PITCH. The formula above puts every C exactly on a
-// 12-TET C (C4 = 261.63 Hz), whatever the tuning, which fixes the reference at
-// one note and one frequency. A constant offset in millicents, added to every
-// key, moves it: "A4 = 440 Hz" in 31-EDO is the offset that brings that tuning's
-// A4 onto 440. The companion works it out; here it is one more int32. It did not
-// fit the 16 bytes, so the block is 20 and travels as 'Q'. 'P' is still accepted
-// in its 16-byte form and means an offset of zero.
-#define PITCH_MSG_LEN       20     // the parameter block: payload after 'Q'
-#define PITCH_LEGACY_LEN    16     // payload after 'P', the pre-0.10.0 block
-#define TUNE_OFFSET_MAX     2400000 // sanity bound on a pushed offset: two octaves, in millicents
+// 0.14.0 removed the meantone frames that came before ('P', 'Q', 'K', 'G',
+// 'J'), and the old colour message on the mesh.
 // Output mode ('O'): MPE, or mapped notes for Scala-tuned synths. See the MIDI section.
 #define OUTPUT_MSG_LEN      7
 #define OUTPUT_MODE_MPE     0
@@ -120,81 +105,9 @@ _Static_assert(NUM_SENSORS == MESH_SENSORS,
 #define MIDI_CIN_CC         0x0B
 #define MIDI_CIN_PITCHBEND  0x0E
 
-// --- Procedural colour mapping ------------------------------------------
-// Colour has the same shape as pitch above: parameters, not a table. A key is
-// coloured by the ACCIDENTAL of the note that lands on it -- its Bosanquet row
-// -- which is a function of the absolute grid coordinate, so one small block of
-// parameters colours a grid of any size and a board evaluates its own keys.
-//
-// The (w, h) arithmetic is the same as pitch_for_xy()'s; on top of it, taken
-// straight from meantonal (see companion/src/lib/colorMaps.ts, the authoring
-// side, which asks the library instead):
-//
-//   chroma     = 2w - 5h
-//   accidental = floor((chroma + 1) / 7)        the row
-//   pc7        = mod7(w + h)                    letter index, C D E = 0 1 2
-//
-// A tuning is not involved: an accidental is a spelling, so the colours mean the
-// same thing in every tuning. Unlike 'P', these parameters DO travel down the
-// mesh (every board lights its own LEDs, while only the master sounds notes).
-//
-// Since 0.9.0 the same 40 bytes can instead carry a PARTITION scheme, which is
-// the general case the accidental rows are one instance of. chroma + 1 is a
-// note's position on the chain of fifths (F = 0, C = 1 ... B = 6, F# = 7), and
-// colouring is a cut of that chain into consecutive runs, repeating end to end:
-//
-//   pos   = mod(chroma + 1 - origin, sum of widths)
-//   index = the run that pos falls in
-//
-// Accidental rows are runs of 7 starting on F. Seven then five is the common
-// two-row scheme. The top bit of the palette-length byte selects the form; see
-// colorgen_params_apply() for the layout.
-#define COLORGEN_PAL_MAX      8    // palette entries; rows beyond it wrap
-#define COLORGEN_PART_MAX     6    // partitions a frame can carry (colours + widths in 24 bytes)
-#define COLORGEN_PART_FLAG    0x80 // in the palette-length byte: this is a partition scheme
-#define COLORGEN_WIDTH_MAX    31   // fifths in one partition
-// 0.10.0 made the landmark tint general. It used to be one flag, "lighten C, D
-// and E by 35%"; it is now a mask of which of the seven letters to lighten and
-// how far toward white, 0..100%. That needed one more byte than the 40 had, so
-// the block grew to 41 bytes and travelled as 'G'.
-//
-// 0.11.0 added WRAPPING accidental rows to an EDO. In an EDO of P notes the
-// chain of fifths repeats every P fifths, so a note spelled far enough out is
-// the same note as one nearer in; wrapped, every position is first brought into
-// one window of P fifths before its accidental is taken:
-//
-//   fifths' = origin + mod(fifths - origin, P)
-//
-// The companion chooses the window (the naturals in the middle, partial rows at
-// each end) and sends P and its first position; this does only the arithmetic.
-// Two more bytes, so the block is 43 and travels as 'J'. 'K' (40) and 'G' (41)
-// are still accepted and brought up to it on the way in (colorgen_upgrade).
-#define COLORGEN_MSG_LEN      43   // the parameter block: payload after 'J', and what the mesh relays
-#define COLORGEN_G_LEN        41   // payload after 'G', the 0.10.0 block
-#define COLORGEN_LEGACY_LEN   40   // payload after 'K', the pre-0.10.0 block
-#define COLORGEN_WRAP_PERIOD  41   // block offsets of the two wrap bytes
-#define COLORGEN_WRAP_ORIGIN  42
-_Static_assert(COLORGEN_MSG_LEN == MESH_CGEN_BYTES,
-               "mesh.h's MESH_CGEN_BYTES must match COLORGEN_MSG_LEN");
-_Static_assert(16 + COLORGEN_PART_MAX * 3 + COLORGEN_PART_MAX == COLORGEN_LEGACY_LEN,
-               "a partition frame's colours and widths must exactly fill the palette bytes");
-#define COLORGEN_LEGACY_CDE   0x01 // legacy flags bit 0: tint C, D, E paler as a landmark
-#define COLORGEN_LETTERS_CDE  0x07 // ...which as a letter mask is bits 0-2 (C D E F G A B = bits 0-6)
-#define COLORGEN_LETTERS_MASK 0x7F
-#define COLORGEN_CDE_PCT      35   // how far toward white the legacy tint went
 #define COLORGEN_WAIT_MS      1200 // boot: longest a child waits for colours before rippling
-_Static_assert(XTMAP_COLOUR_LEN == MESH_CGEN_XT,
-               "mesh.h's MESH_CGEN_XT must match XTMAP_COLOUR_LEN");
-
-// --- Xentonal pitch and colour -----------------------------------------------
-// 0.13.0 added a second pair of maps, for scales beyond the meantone diatonic:
-// 'X' + 42 bytes sets the pitch map and 'Y' + 86 bytes the colour map, each
-// for any rank-2 tuning, MOS and layout. Xentonal does the maths (xtmap.c; the
-// block layouts are in xtmap.h). 'Q' and 'J' still work, and whichever of a
-// pair arrived last is the one in use. A board boots on the 'Q' and 'J'
-// defaults until told otherwise. The Xentonal colours travel down the mesh as
-// LINK_MSG_COLORGEN_XT, which boards older than 0.13.0 ignore.
-enum { MAP_MEANTONE = 0, MAP_XENTONAL };
+_Static_assert(XTMAP_COLOUR_LEN == MESH_CGEN_BYTES,
+               "mesh.h's MESH_CGEN_BYTES must match XTMAP_COLOUR_LEN");
 
 // Velocity engine. Positions are normalized per key: 0 = rest, 1 = calibrated
 // full press. Thresholds chosen against measured spans of 510-700 counts with
@@ -743,15 +656,12 @@ static volatile uint32_t cq_dropped = 0;  // queue full; surfaced by 'i'
 
 // The pushed pitch map. A single buffer rather than a queue: tuning parameters
 // are idempotent and last-write-wins, so there is nothing to lose by dropping an
-// older frame. The ISR only fills this and raises pq_ready; the main loop
-// installs it, because pitch_for_xy() runs from the main loop and must never
+// older frame. The ISR only fills this and raises xq_ready; the main loop
+// installs it, because pitches are worked out in the main loop and must never
 // read a set being written under it.
-static volatile uint8_t  pq_buf[PITCH_MSG_LEN];
-static volatile uint8_t  pq_fill = 0;
-static volatile uint8_t  pq_active = 0;   // mid-frame, collecting payload bytes
-static volatile uint8_t  pq_want = PITCH_MSG_LEN;   // bytes this frame carries: 'P' 16, 'Q' 20
-static volatile uint8_t  pq_ready = 0;    // a complete frame awaits the main loop
-static volatile uint32_t pq_rejected = 0; // failed validation; surfaced by 'i'
+static volatile uint8_t  xq_buf[XTMAP_PITCH_LEN];
+static volatile uint8_t  xq_fill = 0, xq_active = 0, xq_ready = 0;
+static volatile uint32_t xq_rejected = 0; // failed validation; surfaced by 'i' as preject
 
 // The pushed output mode, single-buffered for the same reason as the pitch map.
 static volatile uint8_t  oq_buf[OUTPUT_MSG_LEN];
@@ -760,23 +670,10 @@ static volatile uint8_t  oq_active = 0;
 static volatile uint8_t  oq_ready = 0;
 static volatile uint32_t oq_rejected = 0; // failed validation; surfaced by 'i'
 
-// The pushed colour generator, single-buffered for the same reason: 'K' carries
-// parameters, which are idempotent and last-write-wins.
-static volatile uint8_t  kq_buf[COLORGEN_MSG_LEN];
-static volatile uint8_t  kq_fill = 0;
-static volatile uint8_t  kq_active = 0;
-static volatile uint8_t  kq_want = COLORGEN_MSG_LEN;   // bytes this frame carries: 'K' 40, 'G' 41, 'J' 43
-static volatile uint8_t  kq_ready = 0;
-static volatile uint32_t kq_rejected = 0; // failed validation; surfaced by 'i'
-
-// The Xentonal blocks, single-buffered like 'Q' and 'J'. A refused block
-// counts toward preject or kreject, as the frame it stands in for would.
-static volatile uint8_t  xq_buf[XTMAP_PITCH_LEN];
-static volatile uint8_t  xq_fill = 0, xq_active = 0, xq_ready = 0;
+// The pushed colour map, single-buffered for the same reason.
 static volatile uint8_t  yq_buf[XTMAP_COLOUR_LEN];
 static volatile uint8_t  yq_fill = 0, yq_active = 0, yq_ready = 0;
-static uint8_t pitch_map  = MAP_MEANTONE;   // which pitch map is in use
-static uint8_t colour_map = MAP_MEANTONE;   // which colour map is in use
+static volatile uint32_t yq_rejected = 0; // failed validation; surfaced by 'i' as kreject
 static volatile uint32_t last_rx_tick = 0;
 
 // Binary scan frame: A5 5A 01 | u32 t_us | 31 x u16 raw | u8 checksum(payload)
@@ -953,20 +850,14 @@ static uint32_t key_id(int16_t x, int16_t y)
 volatile uint8_t events_text_on = 1;   // 'e' toggles the EV text lines
 volatile uint8_t mpe_setup_req = 0;    // 'M' re-sends the MPE configuration
 
-// Integer divide, rounding to nearest (C division truncates toward zero).
-static int32_t div_round(int32_t num, int32_t den)
-{
-  return (num >= 0) ? (num + den / 2) / den : (num - den / 2) / den;
-}
-
 /* Every way a note can be lost or altered on this board, counted. All three were
  * silent returns, which is why a dropped note used to be invisible from `i`:
  * n_mdrop is the USB-MIDI queue rejecting a packet (63 usable slots), n_nopitch
- * is pitch_for_xy refusing a coordinate as out of MIDI range, and n_retrigger is
+ * is a key refused as out of MIDI range (xtmap_pitch_midi), and n_retrigger is
  * midi_note_on finding the key already sounding and releasing it first.
  *
  * Distinct from the `preject`/`kreject` already on the INFO line, which count
- * incoming P and K frames refused by validation -- a different failure. On a
+ * incoming X and Y frames refused by validation -- a different failure. On a
  * healthy board all three of these stay at zero. */
 static uint32_t n_mdrop, n_nopitch, n_retrigger;
 
@@ -976,221 +867,12 @@ static void midi_send(uint8_t cin, uint8_t status, uint8_t d1, uint8_t d2)
   if (!USBD_MIDI_Send(pkt)) n_mdrop++;
 }
 
-// The live pitch map. Seeded to Bosanquet in 31-EDO with D4 on the centre key,
-// which is what this board played before 'P' existed -- so a board that never
-// hears from the companion sounds exactly as it always did, and a fresh install
-// of the companion pushes these same values back.
-typedef struct {
-  int32_t fifth_milli;                  /* width of the fifth, millicents */
-  int16_t m00, m01, m10, m11;           /* grid -> (w, h) basis change */
-  int16_t aw, ah;                       /* anchor added after the map */
-  int32_t offset_milli;                 /* concert pitch: added to every key, millicents */
-} pitch_params_t;
-
-static volatile pitch_params_t pitch_params = {
-  TUNE_FIFTH_DEFAULT, 1, 0, 0, 1, TUNE_W0, TUNE_H0, 0
-};
-
-// Pitch for ANY absolute grid coordinate, in integers: cents above C-1 ->
-// nearest MIDI note plus a bend for the remainder. No floating point and no Hz:
-// MIDI wants note+bend. Taking a coordinate rather than a sensor index is what
-// lets the master sound keys that live on a neighbouring board.
-// Returns 0 if the pitch falls outside MIDI range.
-static uint8_t pitch_for_xy(int32_t x, int32_t y, uint8_t *note_out, uint16_t *bend_out)
-{
-  // Snapshot first: the main loop can install new parameters between any two
-  // reads, and a torn set would put w and h in different tunings.
-  pitch_params_t p = pitch_params;
-
-  int32_t w = p.m00 * x + p.m01 * y + p.aw;
-  int32_t h = p.m10 * x + p.m11 * y + p.ah;
-
-  // Millicents above C-1. Bounded well inside int32: the term is ~1e7 over a
-  // grid of any size a link can address.
-  int32_t cm = p.fifth_milli * (2 * w - 5 * h) + 1200000 * (3 * h - w)
-             + p.offset_milli;
-
-  // div_round rather than C division: on a multi-board grid a coordinate can be
-  // negative, and truncation toward zero would round the wrong way there.
-  int32_t note = div_round(cm, 100000);
-  int32_t rem  = cm - note * 100000;                 /* |rem| <= 50000 */
-  int32_t bend = 8192 + div_round(rem * 8192, MPE_BEND_CENTS * 1000);
-
-  if (note < 0 || note > 127 || bend < 0 || bend > 16383) return 0;
-  *note_out = (uint8_t)note;
-  *bend_out = (uint16_t)bend;
-  return 1;
-}
-
-// Install a pushed pitch map, rejecting a frame that cannot be one. These bytes
-// come from a host, and a wild fifth or basis change would put every key out of
-// MIDI range and silence the instrument with no way to tell why.
-// Returns 0 if the frame was rejected.
-static uint8_t pitch_params_apply(const uint8_t *m)
-{
-  int32_t fifth = (int32_t)((uint32_t)m[0] | ((uint32_t)m[1] << 8)
-                            | ((uint32_t)m[2] << 16) | ((uint32_t)m[3] << 24));
-  if (fifth < TUNE_FIFTH_MIN || fifth > TUNE_FIFTH_MAX) return 0;
-
-  int16_t v[6];
-  for (int i = 0; i < 6; i++) {
-    v[i] = (int16_t)((uint16_t)m[4 + i * 2] | ((uint16_t)m[5 + i * 2] << 8));
-  }
-  for (int i = 0; i < 4; i++) {
-    if (v[i] < -TUNE_MATRIX_MAX || v[i] > TUNE_MATRIX_MAX) return 0;
-  }
-  if (v[0] * v[3] - v[1] * v[2] == 0) return 0;   /* singular: rows collapse */
-  for (int i = 4; i < 6; i++) {
-    if (v[i] < -TUNE_ANCHOR_MAX || v[i] > TUNE_ANCHOR_MAX) return 0;
-  }
-  const uint8_t *o = m + PITCH_LEGACY_LEN;
-  int32_t offset = (int32_t)((uint32_t)o[0] | ((uint32_t)o[1] << 8)
-                             | ((uint32_t)o[2] << 16) | ((uint32_t)o[3] << 24));
-  if (offset < -TUNE_OFFSET_MAX || offset > TUNE_OFFSET_MAX) return 0;
-
-  pitch_params.offset_milli = offset;
-  pitch_params.fifth_milli = fifth;
-  pitch_params.m00 = v[0]; pitch_params.m01 = v[1];
-  pitch_params.m10 = v[2]; pitch_params.m11 = v[3];
-  pitch_params.aw  = v[4]; pitch_params.ah  = v[5];
-  // Sounding voices keep the note they started with (see mpe_voice_t), so a
-  // retune under a held key cannot strand it -- deliberately nothing to do here.
-  return 1;
-}
-
-// The note and bend for a key, from whichever pitch map is in use: 'Q' above,
-// or Xentonal's 'X'. Kept apart from pitch_for_xy so that function stays as it
-// is, since companion/scripts/check-firmware-pitch.py compiles it on its own.
-static uint8_t key_pitch(int32_t x, int32_t y, uint8_t *note_out, uint16_t *bend_out)
-{
-  if (pitch_map == MAP_XENTONAL) {
-    return xtmap_pitch_midi(x, y, MPE_BEND_CENTS, note_out, bend_out);
-  }
-  return pitch_for_xy(x, y, note_out, bend_out);
-}
-
 // ============================ Procedural colour ==============================
-// The same idea as the pitch map above, and the same shape on the wire: a small
-// block of parameters, evaluated at an ABSOLUTE grid coordinate, so one push
-// colours a grid of any size and every board can work out its own keys.
-
-// The live colour generator. Seeded to the pattern this board showed before 'K'
-// existed -- Bosanquet rows in red / orange / yellow / green / blue at 10%
-// brightness -- so a board that never hears from the companion looks exactly as
-// it always did. companion/scripts/check-firmware-colors.py asserts that byte
-// for byte against the hardcoded fill_bosanquet() this replaced.
-typedef struct {
-  int16_t m00, m01, m10, m11;   /* grid -> (w, h) basis change */
-  int16_t aw, ah;               /* anchor, with the generator's (x, y) offset folded in */
-  int8_t  start_acc;            /* the accidental that receives pal[0] */
-  uint8_t pal_n;                /* 1..COLORGEN_PAL_MAX */
-  uint8_t letters;              /* which letters to lighten: bit pc7, C D E F G A B = bits 0-6 */
-  uint8_t brightness;           /* percent, 1..100 */
-  uint8_t pal[COLORGEN_PAL_MAX][3];   /* RGB at FULL brightness */
-  /* Partition scheme. part_n == 0 means accidental rows, where start_acc and
-   * pal_n apply. With part_n set they are ignored, and pal[0..part_n-1] are the
-   * partitions' colours. */
-  uint8_t part_n;                     /* 0, or 1..COLORGEN_PART_MAX */
-  int8_t  part_origin;                /* chain-of-fifths position where partition 0 starts */
-  uint8_t part_w[COLORGEN_PART_MAX];  /* each 1..COLORGEN_WIDTH_MAX fifths */
-  uint8_t lighten_pct;                /* how far toward white those letters go, 0..100 */
-  /* Accidental rows only: wrap the chain of fifths every wrap_period fifths,
-   * the window starting at wrap_origin. wrap_period == 0 means no wrap. */
-  uint8_t wrap_period;
-  int8_t  wrap_origin;
-} colorgen_params_t;
-
-static volatile colorgen_params_t colorgen = {
-  1, 0, 0, 1, TUNE_W0, TUNE_H0,
-  -2,   /* pal[0] is the double-flat row */
-  5, 0, 10,
-  { {250, 20, 20}, {250, 100, 20}, {200, 200, 20}, {50, 250, 50}, {50, 50, 250} },
-  0, 0, {0},   /* accidental rows, not partitions */
-  COLORGEN_CDE_PCT,
-  0, 0,        /* not wrapped */
-};
-
-// Whether led_background[] is generated from those parameters or was written
+// Whether led_background[] is generated from the colour map or was written
 // verbatim by a 'C'/'L' frame. The master reports it on the 'i' line, and it is
 // what a future per-key editor branches on.
 enum { COLOR_MODE_PROCEDURAL = 0, COLOR_MODE_EXPLICIT };
 static volatile uint8_t color_mode = COLOR_MODE_PROCEDURAL;
-
-// Floor division and non-negative modulo. C's / and % truncate toward zero,
-// which is the wrong rounding for an accidental: a grid coordinate on a
-// neighbouring board is routinely negative, and floor((-1+1)/7) must be 0 while
-// (-6)/7 in C is 0 too but (-8)/7 is -1 where floor wants -2.
-static int32_t floor_div(int32_t num, int32_t den)
-{
-  int32_t q = num / den;
-  if ((num % den) != 0 && ((num < 0) != (den < 0))) q--;
-  return q;
-}
-
-static int32_t mod_pos(int32_t v, int32_t m)
-{
-  int32_t r = v % m;
-  return (r < 0) ? r + m : r;
-}
-
-// Round to nearest on non-negative operands, matching JavaScript's Math.round
-// (which the companion's toHex() applies) so the two sides agree byte for byte.
-static uint8_t round_pct(uint32_t num, uint32_t den)
-{
-  uint32_t v = (num + den / 2) / den;
-  return (uint8_t)((v > 255u) ? 255u : v);
-}
-
-// Colour for ANY absolute grid coordinate. Taking a coordinate rather than an
-// LED index is what lets a board in the middle of a grid colour itself.
-static void colorgen_for_xy(int32_t x, int32_t y, uint8_t *rgb)
-{
-  // Snapshot first: a 'K' frame can be installed between any two reads, and a
-  // torn set would mix one palette with another's geometry.
-  colorgen_params_t p = colorgen;
-
-  int32_t w = p.m00 * x + p.m01 * y + p.aw;
-  int32_t h = p.m10 * x + p.m11 * y + p.ah;
-
-  int32_t fifths = 2 * w - 5 * h + 1;              /* chain of fifths, F = 0 */
-  int32_t pc7 = mod_pos(w + h, 7);                 /* letter index, C D E = 0 1 2 */
-
-  uint8_t idx = 0;
-  if (p.part_n != 0 && p.part_n <= COLORGEN_PART_MAX) {
-    // Partitions: find the run this note falls in. The widths were validated
-    // non-zero on the way in, so the total is at least part_n.
-    int32_t total = 0;
-    for (uint8_t i = 0; i < p.part_n; i++) total += p.part_w[i];
-    if (total > 0) {
-      int32_t pos = mod_pos(fifths - p.part_origin, total);
-      int32_t end = 0;
-      for (uint8_t i = 0; i < p.part_n; i++) {
-        end += p.part_w[i];
-        if (pos < end) { idx = i; break; }
-      }
-    }
-  } else {
-    // Wrapped to an EDO, a note spelled outside the window is the same note as
-    // one inside it, and takes that one's row.
-    int32_t f = fifths;
-    if (p.wrap_period) f = p.wrap_origin + mod_pos(f - p.wrap_origin, p.wrap_period);
-    int32_t acc = floor_div(f, 7);                 /* the Bosanquet row */
-    uint8_t n = (p.pal_n == 0 || p.pal_n > COLORGEN_PAL_MAX) ? 1 : p.pal_n;
-    idx = (uint8_t)mod_pos(acc - p.start_acc, n);  /* rows beyond the palette wrap */
-  }
-
-  uint8_t lighten = (uint8_t)((p.letters >> pc7) & 1u);
-  for (int c = 0; c < 3; c++) {
-    uint32_t v = p.pal[idx][c];
-    // Lighten first, then scale -- the order the companion's generator uses,
-    // rounding at both steps as its toHex() does. Reversing them would differ
-    // by a count on some channels, and this is checked byte for byte.
-    if (lighten) {
-      v = round_pct(v * (100u - p.lighten_pct) + 255u * p.lighten_pct, 100);
-    }
-    rgb[c] = round_pct(v * p.brightness, 100);
-  }
-}
 
 // Paint every key of THIS board from the generator, at its discovered place in
 // the grid. led_background is RGB and indexed by LED, while the coordinates are
@@ -1199,136 +881,8 @@ static void colorgen_render(void)
 {
   int16_t ox = mesh_offset_x(), oy = mesh_offset_y();
   for (uint8_t s = 0; s < NUM_SENSORS; s++) {
-    int32_t x = sensor_grid[s][0] + ox, y = sensor_grid[s][1] + oy;
-    uint8_t *rgb = led_background[led_for_sensor[s]];
-    if (colour_map == MAP_XENTONAL) xtmap_colour_for_xy(x, y, rgb);
-    else colorgen_for_xy(x, y, rgb);
-  }
-}
-
-// Install a pushed generator, rejecting a frame that cannot be one. These bytes
-// come from a host, and a wild basis change would put every key on one row --
-// a uniformly coloured board with no way to tell why.
-//
-// Two layouts share the block, told apart by the top bit of byte 13:
-//
-//   accidental rows   12 int8 start accidental | 13 palette length 1..8
-//                     16.. 8 x RGB
-//   partitions        12 int8 origin           | 13 0x80 | count, count 1..6
-//                     16.. 6 x RGB | 34.. 6 x u8 width
-//
-// Bytes 0-11 (geometry), 14 (letters to lighten), 15 (brightness) and 40 (how
-// far to lighten them) are common; 41 and 42 (the EDO wrap) belong to
-// accidental rows, and must be zero in a partition frame. The marker
-// is in the length byte on purpose: firmware before 0.9.0 reads it as a palette
-// length over 8 and REJECTS the frame, so an old board in a mixed grid keeps the
-// colours it had rather than painting the widths as if they were colours.
-// Returns 0 if the frame was rejected.
-static uint8_t colorgen_params_apply(const uint8_t *m)
-{
-  int16_t v[6];
-  for (int i = 0; i < 6; i++) {
-    v[i] = (int16_t)((uint16_t)m[i * 2] | ((uint16_t)m[i * 2 + 1] << 8));
-  }
-  for (int i = 0; i < 4; i++) {
-    if (v[i] < -TUNE_MATRIX_MAX || v[i] > TUNE_MATRIX_MAX) return 0;
-  }
-  if (v[0] * v[3] - v[1] * v[2] == 0) return 0;   /* singular: every row collapses onto one */
-  for (int i = 4; i < 6; i++) {
-    if (v[i] < -TUNE_ANCHOR_MAX || v[i] > TUNE_ANCHOR_MAX) return 0;
-  }
-
-  uint8_t part_n = 0;
-  uint8_t pal_n = m[13];
-  if (pal_n & COLORGEN_PART_FLAG) {
-    part_n = pal_n & (uint8_t)~COLORGEN_PART_FLAG;
-    if (part_n == 0 || part_n > COLORGEN_PART_MAX) return 0;
-    for (uint8_t i = 0; i < part_n; i++) {
-      uint8_t width = m[16 + COLORGEN_PART_MAX * 3 + i];
-      if (width == 0 || width > COLORGEN_WIDTH_MAX) return 0;
-    }
-  } else if (pal_n == 0 || pal_n > COLORGEN_PAL_MAX) {
-    return 0;
-  }
-  uint8_t brightness = m[15];
-  if (brightness == 0 || brightness > 100) return 0;
-  if (m[14] & (uint8_t)~COLORGEN_LETTERS_MASK) return 0;   /* only seven letters */
-  if (m[COLORGEN_LEGACY_LEN] > 100) return 0;              /* lighten percent */
-  uint8_t wrap_period = m[COLORGEN_WRAP_PERIOD];
-  if (wrap_period != 0 && part_n != 0) return 0;           /* wrap is for accidental rows */
-
-  colorgen.m00 = v[0]; colorgen.m01 = v[1];
-  colorgen.m10 = v[2]; colorgen.m11 = v[3];
-  colorgen.aw  = v[4]; colorgen.ah  = v[5];
-  colorgen.letters     = m[14];
-  colorgen.lighten_pct = m[COLORGEN_LEGACY_LEN];
-  colorgen.brightness  = brightness;
-  colorgen.wrap_period = wrap_period;
-  colorgen.wrap_origin = (int8_t)m[COLORGEN_WRAP_ORIGIN];
-  // In a partition frame the last two palette slots hold the widths, so only
-  // the first COLORGEN_PART_MAX are colours.
-  uint8_t colours = part_n ? COLORGEN_PART_MAX : COLORGEN_PAL_MAX;
-  for (uint8_t i = 0; i < COLORGEN_PAL_MAX; i++) {
-    for (int c = 0; c < 3; c++) colorgen.pal[i][c] = (i < colours) ? m[16 + i * 3 + c] : 0;
-  }
-  if (part_n) {
-    colorgen.part_origin = (int8_t)m[12];
-    for (uint8_t i = 0; i < COLORGEN_PART_MAX; i++) {
-      colorgen.part_w[i] = (i < part_n) ? m[16 + COLORGEN_PART_MAX * 3 + i] : 0;
-    }
-  } else {
-    colorgen.start_acc = (int8_t)m[12];
-    colorgen.pal_n     = pal_n;
-  }
-  // Last, so a reader between two of these writes never sees partitions
-  // switched on over the previous scheme's widths. (colorgen_for_xy snapshots,
-  // but the snapshot itself is not atomic.)
-  colorgen.part_n = part_n;
-  return 1;
-}
-
-// Turn an older block — what 'K' (40 bytes) or 'G' (41) carries, and what an
-// older parent beacons — into the current one. Neither wraps. The 40-byte
-// block's flags byte had one meaning, and the tint it selected was fixed at 35%.
-static void colorgen_upgrade(const uint8_t *old, uint8_t len, uint8_t *m)
-{
-  memcpy(m, old, len);
-  if (len == COLORGEN_LEGACY_LEN) {
-    m[14] = (old[14] & COLORGEN_LEGACY_CDE) ? COLORGEN_LETTERS_CDE : 0;
-    m[COLORGEN_LEGACY_LEN] = COLORGEN_CDE_PCT;
-  }
-  m[COLORGEN_WRAP_PERIOD] = 0;
-  m[COLORGEN_WRAP_ORIGIN] = 0;
-}
-
-// Serialise the live generator back into the wire block, so the master can
-// hand what it holds to the mesh layer without keeping a second copy.
-static void colorgen_params_pack(uint8_t *m)
-{
-  colorgen_params_t p = colorgen;
-  const int16_t v[6] = { p.m00, p.m01, p.m10, p.m11, p.aw, p.ah };
-  for (int i = 0; i < 6; i++) {
-    m[i * 2]     = (uint8_t)v[i];
-    m[i * 2 + 1] = (uint8_t)((uint16_t)v[i] >> 8);
-  }
-  m[14] = p.letters;
-  m[15] = p.brightness;
-  m[COLORGEN_LEGACY_LEN] = p.lighten_pct;
-  m[COLORGEN_WRAP_PERIOD] = p.wrap_period;
-  m[COLORGEN_WRAP_ORIGIN] = (uint8_t)p.wrap_origin;
-  for (uint8_t i = 0; i < COLORGEN_PAL_MAX; i++) {
-    for (int c = 0; c < 3; c++) m[16 + i * 3 + c] = p.pal[i][c];
-  }
-  if (p.part_n) {
-    m[12] = (uint8_t)p.part_origin;
-    m[13] = (uint8_t)(COLORGEN_PART_FLAG | p.part_n);
-    // Over the last two palette slots, which a partition frame does not use.
-    for (uint8_t i = 0; i < COLORGEN_PART_MAX; i++) {
-      m[16 + COLORGEN_PART_MAX * 3 + i] = p.part_w[i];
-    }
-  } else {
-    m[12] = (uint8_t)p.start_acc;
-    m[13] = p.pal_n;
+    xtmap_colour_for_xy(sensor_grid[s][0] + ox, sensor_grid[s][1] + oy,
+                        led_background[led_for_sensor[s]]);
   }
 }
 
@@ -1364,7 +918,7 @@ static uint8_t mapped_channel(int32_t bank)
 // The channel and note a key sends in mapped mode. Returns 0 if out of range.
 static uint8_t mapped_for_xy(int32_t x, int32_t y, uint8_t *channel_out, uint8_t *note_out)
 {
-  output_params_t o = output_params;   // snapshot, as pitch_for_xy does
+  output_params_t o = output_params;   // snapshot: a torn set would mix two mappings
   int32_t v = (int32_t)o.a * x + (int32_t)o.b * y + o.c;
   int32_t bank = (v >= 0) ? v / 128 : -((127 - v) / 128);   // floor division
   uint8_t ch = mapped_channel(bank);
@@ -1476,7 +1030,7 @@ static void midi_note_on(int16_t x, int16_t y, uint8_t vel)
   if (output_params.mode == OUTPUT_MODE_MAPPED) { mapped_note_on(x, y, vel); return; }
   uint8_t note;
   uint16_t bend;
-  if (!key_pitch(x, y, &note, &bend)) { n_nopitch++; return; }
+  if (!xtmap_pitch_midi(x, y, MPE_BEND_CENTS, &note, &bend)) { n_nopitch++; return; }
   uint32_t id = key_id(x, y);
 
   /* A key we already believe is sounding. This used to `return`, which made any
@@ -1596,33 +1150,17 @@ void Miso_ApplyColors(const uint8_t *rgb)
   color_mode = COLOR_MODE_EXPLICIT;
 }
 
-uint8_t Miso_ApplyColorGen(uint8_t kind, const uint8_t *p)
+uint8_t Miso_ApplyColorGen(const uint8_t *p)
 {
-  if (kind == MESH_CGEN_KIND_XT) {
-    if (!xtmap_colour_apply(p)) return 0;
-    colour_map = MAP_XENTONAL;
-  } else {
-    if (!colorgen_params_apply(p)) return 0;
-    colour_map = MAP_MEANTONE;
-  }
+  if (!xtmap_colour_apply(p)) return 0;
   color_mode = COLOR_MODE_PROCEDURAL;
   colorgen_render();
   return 1;
 }
 
-uint8_t Miso_PackColorGen(uint8_t *p)
+void Miso_PackColorGen(uint8_t *p)
 {
-  if (colour_map == MAP_XENTONAL) {
-    xtmap_colour_pack(p);
-    return MESH_CGEN_KIND_XT;
-  }
-  colorgen_params_pack(p);
-  return MESH_CGEN_KIND_J;
-}
-
-void Miso_UpgradeColorGen(const uint8_t *old, uint8_t len, uint8_t *p)
-{
-  colorgen_upgrade(old, len, p);
+  xtmap_colour_pack(p);
 }
 
 void Miso_SensorCoord(uint8_t sensor, int8_t *x, int8_t *y)
@@ -1744,29 +1282,11 @@ void Miso_CDC_OnRx(uint8_t *buf, uint32_t len)
       }
       continue;
     }
-    if (pq_active) {
-      pq_buf[pq_fill++] = c;
-      if (pq_fill >= pq_want) {
-        // A 'P' stops four bytes short: no concert pitch, so an offset of zero.
-        while (pq_fill < PITCH_MSG_LEN) pq_buf[pq_fill++] = 0;
-        pq_active = 0;
-        pq_ready = 1;
-      }
-      continue;
-    }
     if (oq_active) {
       oq_buf[oq_fill++] = c;
       if (oq_fill >= OUTPUT_MSG_LEN) {
         oq_active = 0;
         oq_ready = 1;
-      }
-      continue;
-    }
-    if (kq_active) {
-      kq_buf[kq_fill++] = c;
-      if (kq_fill >= kq_want) {
-        kq_active = 0;
-        kq_ready = 1;
       }
       continue;
     }
@@ -1829,11 +1349,6 @@ void Miso_CDC_OnRx(uint8_t *buf, uint32_t len)
         break;
       }
       case 'L': cq_active = 1; cq_fill = 0; break;
-      case 'P': pq_want = PITCH_LEGACY_LEN; pq_active = 1; pq_fill = 0; break;
-      case 'Q': pq_want = PITCH_MSG_LEN;    pq_active = 1; pq_fill = 0; break;
-      case 'K': kq_want = COLORGEN_LEGACY_LEN; kq_active = 1; kq_fill = 0; break;
-      case 'G': kq_want = COLORGEN_G_LEN;      kq_active = 1; kq_fill = 0; break;
-      case 'J': kq_want = COLORGEN_MSG_LEN;    kq_active = 1; kq_fill = 0; break;
       case 'X': xq_active = 1; xq_fill = 0; break;
       case 'Y': yq_active = 1; yq_fill = 0; break;
       case 'T': topo_req = 1; break;
@@ -1936,6 +1451,8 @@ int main(void)
 
   dwt_init();
   midi_reset_voices();
+  // The built-in pitch and colour maps, before the mesh can be asked for them.
+  xtmap_init();
   link_init();
   mesh_init();
 
@@ -1963,8 +1480,8 @@ int main(void)
   }
 
   // Now paint the mapping at whatever place in the grid we settled on. Anything
-  // that arrived during the wait is already in colorgen; otherwise these are the
-  // compiled-in defaults, which reproduce the pattern this board always showed.
+  // that arrived during the wait is already installed; otherwise these are the
+  // built-in defaults (xtmap_init).
   colorgen_render();
   boot_wave_play();
 
@@ -2023,13 +1540,18 @@ int main(void)
       // 352, not 288: the line runs to ~250 bytes at its nominal values after
       // mdrop/retrig/nopitch joined it, and the counters on it are unbounded.
       char line[384];
+      // The pitch map in brief. Cents as whole millicents: printf here has no
+      // floats (newlib-nano).
+      int edo, steps, depth;
+      float period, generator, reference;
+      xtmap_pitch_summary(&edo, &steps, &period, &generator, &depth, &reference);
       snprintf(line, sizeof(line),
                "INFO fw=%s scan_hz=%lu decim=%lu stream=%u leds=%u links=%c%c%c%c usb=%u cdrop=%lu "
                "usbdef=%lu thr=%lu scan=%u ledchurn=%lu dmachurn=%lu "
                "float=%u idleedges=%lu "
-               "fifth=%ld M=%d,%d,%d,%d anchor=%d,%d offset=%ld preject=%lu "
+               "tuning=%d\\%d gen=%ld period=%ld depth=%d ref=%ld preject=%lu "
                "cmode=%s cseq=%u kreject=%lu "
-               "mdrop=%lu retrig=%lu nopitch=%lu omode=%s oreject=%lu pmap=%s cmap=%s\r\n",
+               "mdrop=%lu retrig=%lu nopitch=%lu omode=%s oreject=%lu\r\n",
                FW_VERSION, (unsigned long)scan_hz, (unsigned long)stream_decim,
                stream_on, led_viz_on,
                link_state_char(LINK_PORT_TOP), link_state_char(LINK_PORT_BOTTOM),
@@ -2039,18 +1561,15 @@ int main(void)
                (unsigned long)scan_throttle_us, scan_enabled,
                (unsigned long)led_churn, (unsigned long)dma_churn,
                led_float_diag, (unsigned long)led_idle_edges,
-               (long)pitch_params.fifth_milli,
-               pitch_params.m00, pitch_params.m01, pitch_params.m10, pitch_params.m11,
-               pitch_params.aw, pitch_params.ah, (long)pitch_params.offset_milli,
-               (unsigned long)pq_rejected,
+               steps, edo, (long)(generator * 1000.0f), (long)(period * 1000.0f), depth,
+               (long)(reference * 1000.0f),
+               (unsigned long)xq_rejected,
                (color_mode == COLOR_MODE_PROCEDURAL) ? "proc" : "expl",
-               mesh_colorgen_seq(), (unsigned long)kq_rejected,
+               mesh_colorgen_seq(), (unsigned long)yq_rejected,
                (unsigned long)n_mdrop, (unsigned long)n_retrigger,
                (unsigned long)n_nopitch,
                (output_params.mode == OUTPUT_MODE_MAPPED) ? "mapped" : "mpe",
-               (unsigned long)oq_rejected,
-               (pitch_map == MAP_XENTONAL) ? "xt" : "q",
-               (colour_map == MAP_XENTONAL) ? "xt" : "j");
+               (unsigned long)oq_rejected);
       cdc_send_text(line);
     }
 
@@ -2103,25 +1622,22 @@ int main(void)
       led_selftest_req = 0;
       led_edge_selftest();
     }
-    if (pq_ready) {
-      pq_ready = 0;
-      if (pitch_params_apply((const uint8_t *)pq_buf)) pitch_map = MAP_MEANTONE;
-      else pq_rejected++;
-    }
     if (xq_ready) {
       xq_ready = 0;
-      if (xtmap_pitch_apply((const uint8_t *)xq_buf)) pitch_map = MAP_XENTONAL;
-      else pq_rejected++;
+      // Sounding voices keep the note they started with (see mpe_voice_t), so a
+      // retune under a held key cannot strand it -- deliberately nothing else here.
+      if (!xtmap_pitch_apply((const uint8_t *)xq_buf)) xq_rejected++;
     }
     if (yq_ready) {
       yq_ready = 0;
       if (xtmap_colour_apply((const uint8_t *)yq_buf)) {
-        colour_map = MAP_XENTONAL;
         color_mode = COLOR_MODE_PROCEDURAL;
         colorgen_render();
-        mesh_set_colorgen(MESH_CGEN_KIND_XT, (const uint8_t *)yq_buf);
+        // Hand the accepted block to the mesh, which bumps the sequence number
+        // and beacons it down the tree so every board repaints itself.
+        mesh_set_colorgen((const uint8_t *)yq_buf);
       } else {
-        kq_rejected++;
+        yq_rejected++;
       }
     }
     if (oq_ready) {
@@ -2138,38 +1654,17 @@ int main(void)
         oq_rejected++;
       }
     }
-    if (kq_ready) {
-      kq_ready = 0;
-      // A 'K' or 'G' arrived in an older, shorter form; bring it up to the
-      // current block before anything else sees it, so the mesh only ever
-      // relays one format.
-      if (kq_want < COLORGEN_MSG_LEN) {
-        uint8_t old[COLORGEN_MSG_LEN];
-        memcpy(old, (const uint8_t *)kq_buf, kq_want);
-        colorgen_upgrade(old, kq_want, (uint8_t *)kq_buf);
-      }
-      if (colorgen_params_apply((const uint8_t *)kq_buf)) {
-        colour_map = MAP_MEANTONE;
-        color_mode = COLOR_MODE_PROCEDURAL;
-        colorgen_render();
-        // Hand the accepted parameters to the mesh, which bumps the sequence
-        // number and beacons them down the tree so every board repaints itself.
-        mesh_set_colorgen(MESH_CGEN_KIND_J, (const uint8_t *)kq_buf);
-      } else {
-        kq_rejected++;
-      }
-    }
     if (cq_active && (tick - last_rx_tick) > COLOR_RX_TIMEOUT_MS) {
       cq_active = 0;   // half-received frame: abandon the slot, keep the queue
     }
     if (oq_active && (tick - last_rx_tick) > COLOR_RX_TIMEOUT_MS) {
       oq_active = 0;   // a truncated 'O'
     }
-    if (pq_active && (tick - last_rx_tick) > COLOR_RX_TIMEOUT_MS) {
-      pq_active = 0;   // likewise, so a truncated 'P' or 'Q' cannot wedge the parser
+    if (xq_active && (tick - last_rx_tick) > COLOR_RX_TIMEOUT_MS) {
+      xq_active = 0;   // likewise, so a truncated 'X' cannot wedge the parser
     }
-    if (kq_active && (tick - last_rx_tick) > COLOR_RX_TIMEOUT_MS) {
-      kq_active = 0;   // and a truncated 'K', 'G' or 'J'
+    if (yq_active && (tick - last_rx_tick) > COLOR_RX_TIMEOUT_MS) {
+      yq_active = 0;   // and a truncated 'Y'
     }
 
     // LED rendering, decimated so the WS2812 DMA (~1.6 ms per refresh)

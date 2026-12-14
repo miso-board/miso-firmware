@@ -8,8 +8,9 @@
  * The main check is old against new. Any 'Q' pitch map and 'J' colour map is a
  * meantone diatonic layout, which can be restated as an 'X' or 'Y' block; the
  * two must then agree on every key of a large grid. The old maps are restated
- * here from main.c (pitch_for_xy and colorgen_for_xy), since those are static
- * and tied to the HAL. Then: a non-octave tuning, and blocks that must be
+ * here as they were in main.c (pitch_for_xy and colorgen_for_xy) before
+ * 0.14.0 removed them. First, though: the built-in defaults must reproduce
+ * what a board did at boot under those old maps. Then: a non-octave tuning, and blocks that must be
  * refused. */
 #include <stdio.h>
 #include <stdint.h>
@@ -483,8 +484,45 @@ static void test_refusals(void)
   CHECK(xtmap_colour_apply(c), "colour: partitions refused");
 }
 
+/* The built-in blocks must be what a board played and showed before 0.14.0,
+ * when it booted on the 'Q' and 'J' defaults: Bosanquet in 31-EDO, D4 on the
+ * centre key, five colour rows from double flats at 10%. */
+static void test_defaults(void)
+{
+  CHECK(xtmap_init(), "built-in defaults refused");
+  const old_geometry o = { 1, 0, 0, 1, 23, 7 };
+  old_colour oc;
+  memset(&oc, 0, sizeof(oc));
+  oc.g = o; oc.start_acc = -2; oc.pal_n = 5; oc.brightness = 10; oc.lighten_pct = 35;
+  const uint8_t pal[5][3] = { {250, 20, 20}, {250, 100, 20}, {200, 200, 20}, {50, 250, 50}, {50, 50, 250} };
+  memcpy(oc.pal, pal, sizeof(pal));
+  for (int x = -GRID; x <= GRID; x++) {
+    for (int y = -GRID; y <= GRID; y++) {
+      uint8_t n1, n2; uint16_t b1, b2;
+      int in1 = xtmap_pitch_midi(x, y, 4800, &n1, &b1);
+      int in2 = old_midi(&o, 696774, x, y, &n2, &b2);
+      if (in1 && in2) {
+        CHECK(n1 == n2 && abs((int)b1 - (int)b2) <= 1,
+              "default key %d,%d: note %d bend %d vs %d %d", x, y, n1, b1, n2, b2);
+      } else {
+        double want = old_cents(&o, 18 * 1200.0 / 31, x, y);
+        CHECK(want < 0 || want > 12650, "default key %d,%d: in range %d vs %d", x, y, in1, in2);
+      }
+      uint8_t got[3], want[3];
+      xtmap_colour_for_xy(x, y, got);
+      old_colour_for_xy(&oc, x, y, want);
+      CHECK(memcmp(got, want, 3) == 0, "default colour %d,%d", x, y);
+    }
+  }
+  /* D4 on the centre key: MIDI 62, two 31-EDO fifths less an octave above C
+   * (193.55 cents), so 6.45 cents flat of 12-TET -- a bend of -11. */
+  uint8_t n; uint16_t b;
+  CHECK(xtmap_pitch_midi(3, 3, 4800, &n, &b) && n == 62 && b == 8181, "centre key %d %d", n, b);
+}
+
 int main(void)
 {
+  test_defaults();
   test_pitch();
   test_colour();
   test_non_octave();

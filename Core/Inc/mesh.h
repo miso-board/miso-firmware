@@ -39,17 +39,7 @@ extern "C" {
 #define MESH_MAX_BOARDS   16
 #define MESH_SENSORS      31   /* must match NUM_SENSORS; checked in main.c */
 #define MESH_RGB_BYTES    (MESH_SENSORS * 3)   /* RGB, LED-chain order */
-#define MESH_CGEN_BYTES   43   /* must match COLORGEN_MSG_LEN; checked in main.c */
-#define MESH_CGEN_G       41   /* the block 0.10.0 boards beacon */
-#define MESH_CGEN_LEGACY  40   /* the block boards before 0.10.0 beacon */
-#define MESH_CGEN_XT      86   /* must match XTMAP_COLOUR_LEN; checked in main.c */
-#define MESH_CGEN_MAX     MESH_CGEN_XT   /* the larger of the two kinds */
-
-/* The two kinds of colour generator a board can hold. J is the meantone block
- * (main.c, 'J'); XT is Xentonal's (xtmap.h, 'Y'), which travels as its own
- * link message, LINK_MSG_COLORGEN_XT. A board older than 0.13.0 ignores that
- * message and keeps the colours it had. */
-enum { MESH_CGEN_KIND_J = 0, MESH_CGEN_KIND_XT = 1 };
+#define MESH_CGEN_BYTES   86   /* the colour map ('Y'); must match XTMAP_COLOUR_LEN, checked in main.c */
 
 void mesh_init(void);
 void mesh_tick(uint32_t tick);
@@ -70,8 +60,8 @@ uint8_t mesh_is_master(void);
  * us, otherwise routed down the tree. 93 bytes, RGB in LED-chain order. */
 void mesh_set_colors(int16_t x, int16_t y, const uint8_t *rgb);
 
-/* The procedural colour generator: a block of parameters that colour a key by
- * the pitch at its ABSOLUTE coordinate, of either kind above. Unlike a
+/* The procedural colour generator: the colour map's 86 bytes ('Y', xtmap.h),
+ * which colour a key by the pitch at its ABSOLUTE coordinate. Unlike a
  * pitch map, which only the master needs because only the master sounds notes,
  * these travel down the whole tree -- every board lights its own LEDs, and a
  * board hot-plugged into a live grid has no other way to learn its colours.
@@ -82,7 +72,7 @@ void mesh_set_colors(int16_t x, int16_t y, const uint8_t *rgb);
  * that has just come up is served without anyone tracking whether it was told.
  * A board applies a beacon only when the seq differs from the one it holds, so a
  * board hand-painted by 'L' since is not painted over a second later. */
-void    mesh_set_colorgen(uint8_t kind, const uint8_t *params);   /* master: install + bump seq + beacon */
+void    mesh_set_colorgen(const uint8_t *params);   /* master: install + bump seq + beacon */
 uint8_t mesh_has_colorgen(void);                    /* have we been given a set? */
 uint8_t mesh_colorgen_seq(void);                    /* the seq we hold, for 'i' and 'T' */
 
@@ -95,9 +85,8 @@ void mesh_dump(void);
 void     Miso_EmitKeyDown(uint8_t sensor, int16_t x, int16_t y, uint8_t vel, uint32_t dt_us);
 void     Miso_EmitKeyUp(uint8_t sensor, int16_t x, int16_t y);
 void     Miso_ApplyColors(const uint8_t *rgb);
-uint8_t  Miso_ApplyColorGen(uint8_t kind, const uint8_t *params);   /* 0 if the params were rejected */
-uint8_t  Miso_PackColorGen(uint8_t *params);         /* the live set, as wire bytes; returns its kind */
-void     Miso_UpgradeColorGen(const uint8_t *old, uint8_t len, uint8_t *params);  /* 40/41-byte block -> current */
+uint8_t  Miso_ApplyColorGen(const uint8_t *params);   /* 0 if the params were rejected */
+void     Miso_PackColorGen(uint8_t *params);         /* the live set, as wire bytes */
 void     Miso_SensorCoord(uint8_t sensor, int8_t *x, int8_t *y);
 uint32_t Miso_LocalHeldMask(void);
 void     Miso_SendText(const char *s);

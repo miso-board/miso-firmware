@@ -130,7 +130,7 @@ int main(void)
 
 def configs() -> list[dict]:
     out = []
-    for edo in (5, 7, 12, 17, 19, 22, 31, 41, 53, 72):
+    for edo in (7, 12, 17, 19, 22, 31, 41, 53, 72):   # 5-EDO has no seven-note MOS
         for layout in ("bosanquet", "wicki-hayden", "harmonic-table"):
             for rotation in range(6):
                 for note, key in (("D4", [3, 3]), ("C1", [0, 6])):

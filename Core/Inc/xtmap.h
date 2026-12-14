@@ -82,6 +82,13 @@ extern "C" {
 #define XTMAP_EDO_MAX       10000
 #define XTMAP_REF_MAX       12800.0f   /* reference cents above MIDI note 0 */
 
+/* Install the built-in defaults (XTMAP_DEFAULT_PITCH and _COLOUR). Call once
+ * at boot, before anything asks for a pitch or a colour. Returns 1; 0 would
+ * mean the defaults are broken, which the host test rules out. */
+uint8_t xtmap_init(void);
+extern const uint8_t XTMAP_DEFAULT_PITCH[];
+extern const uint8_t XTMAP_DEFAULT_COLOUR[];
+
 /* Install a block. Returns 1 if it was accepted, 0 (keeping the previous one)
  * if it cannot describe a layout: out of bounds, an unknown value, or
  * rejected by Xentonal (e.g. collinear key vectors, or a depth past where the
@@ -89,7 +96,7 @@ extern "C" {
 uint8_t xtmap_pitch_apply(const uint8_t *block);
 uint8_t xtmap_colour_apply(const uint8_t *block);
 
-/* Whether a block has been accepted since boot. */
+/* Whether a block is installed (always, once xtmap_init has run). */
 uint8_t xtmap_pitch_ready(void);
 uint8_t xtmap_colour_ready(void);
 

@@ -16,7 +16,7 @@
   import {
     presetState, activePreset, selectPreset, renamePreset, newPreset, duplicatePreset,
     deletePreset, savePreset, revertPreset, isDirty, anyDirty,
-    copyPresetJson, importPresetJson, pushAll, canPushPitch, PITCH_PUSH_FW,
+    copyPresetJson, importPresetJson, pushAll, canPushPitch, XT_FW,
     type Preset,
   } from "../lib/presets.svelte";
   import TilingIcon from "./TilingIcon.svelte";
@@ -137,15 +137,13 @@
   {:else if !canPushPitch()}
     <p class="note" style="border-left-color: var(--crit)">
       {#if ui.fwVersion}
-        This firmware (<span class="mono">{ui.fwVersion}</span>) plays a fixed
-        <b style="color: var(--text)">Bosanquet · 31-EDO</b> tuning and has no way to be retuned, so
-        colours reach the board but the tuning and layout here are display-only. Update to
-        <b style="color: var(--text)">{PITCH_PUSH_FW.join(".")}</b> or newer to change what the
-        instrument plays.
+        This firmware (<span class="mono">{ui.fwVersion}</span>) is too old for this app, so
+        nothing here reaches the board: it keeps the tuning, layout and colours it has. Update to
+        <b style="color: var(--text)">{XT_FW.join(".")}</b> or newer.
       {:else}
-        Waiting for the board to report its firmware version — retuning needs
-        <b style="color: var(--text)">{PITCH_PUSH_FW.join(".")}</b> or newer, so no tuning is sent
-        until it does.
+        Waiting for the board to report its firmware version — this app needs
+        <b style="color: var(--text)">{XT_FW.join(".")}</b> or newer, so nothing is sent until it
+        does.
       {/if}
     </p>
   {/if}

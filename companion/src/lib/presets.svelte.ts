@@ -2,19 +2,19 @@
 // push one to the boards.
 //
 // A PRESET is how the instrument is set up: an LED mapping and a pitch mapping,
-// with room for further preset-scoped settings. The two halves work the same way
-// — keyed by absolute grid coordinate, a generator that is always present with
-// per-key overrides layered on top, evaluated lazily so a board attached later
-// simply resolves.
+// with room for further preset-scoped settings. Both are generators, evaluated
+// lazily at absolute grid coordinates, so a board attached later simply
+// resolves. Only the colours can also be painted key by key, on top.
 //
 // The colour generator has no geometry of its own: its rows follow the pitch
 // generator, so keys are coloured by the accidental of the note they play.
+// Both go to the boards as parameters, worked out there by Xentonal: the pitch
+// map as one `X` frame, the colours as one `Y` frame.
 // Painting a key adds an override and makes the colours "custom";
 // `resetColors` drops the overrides and returns to the generated scheme. The
 // generator is never removed by painting, which is what makes that reset
 // possible.
 //
-// See `PitchMap` in tuning.ts for why a pitch generator must be permanent.
 
 import { NUM_KEYS } from "./layout";
 import {
@@ -24,26 +24,23 @@ import {
   tuningError,
   REFERENCE_HZ_MAX,
   REFERENCE_HZ_MIN,
-  referenceOffsetMilli,
   defaultPitchMap,
   pitchFrame,
   type PitchGenerator,
   type PitchMap,
 } from "./tuning";
 import {
-  COLORGEN_CAPS_LATEST,
   FIFTHS_LETTERS,
   LIGHTEN_DEFAULT,
   PARTITIONS_MAX,
   PARTITION_WIDTH_MAX,
-  colorgenFrame,
+  colourFrame,
   coloursFromLedArray,
   edoWrap,
   wrapPeriod,
   defaultGenerator,
   rgbForBoard,
   type ColorLayer,
-  type ColorgenCaps,
   type GeneratorParams,
 } from "./colorMaps";
 import { autoColorsFor, rowsForWrap } from "./autoColors";
@@ -65,26 +62,15 @@ export interface Preset {
   settings?: Record<string, unknown>;
 }
 
-/** Firmware that understands the `P` tuning frame. */
-export const PITCH_PUSH_FW = [0, 7, 0] as const;
-
-/** Firmware with the `Q` frame: the tuning plus a concert pitch. */
-export const PITCH_REFERENCE_FW = [0, 10, 0] as const;
+/**
+ * Firmware with Xentonal's `X` (pitch) and `Y` (colour) frames. Nothing older
+ * is sent a pitch map or a colour scheme: an older board would read the
+ * payload bytes as commands.
+ */
+export const XT_FW = [0, 13, 0] as const;
 
 /** Firmware with the `O` frame: Scala output, notes mapped for a Scala-tuned synth. */
 export const OUTPUT_FW = [0, 12, 0] as const;
-
-/** Firmware that understands the `K` colour-generator frame. */
-export const COLORGEN_PUSH_FW = [0, 8, 0] as const;
-
-/** Firmware whose `K` frame can carry a partition scheme, not just accidental rows. */
-export const COLORGEN_PARTITIONS_FW = [0, 9, 0] as const;
-
-/** Firmware with the `G` frame: any letters as the landmark, lightened by any amount. */
-export const COLORGEN_LIGHTEN_FW = [0, 10, 0] as const;
-
-/** Firmware with the `J` frame: accidental rows wrapped to an EDO, generated on the board. */
-export const COLORGEN_WRAP_FW = [0, 11, 0] as const;
 
 /**
  * The out-of-the-box preset.
@@ -92,10 +78,10 @@ export const COLORGEN_WRAP_FW = [0, 11, 0] as const;
  * Its colours are the GENERATOR. This used to be a frozen 31-entry layer
  * mirroring the firmware's boot pattern by LED index; the two agree byte for byte
  * on a board at the origin — `DEFAULT_GENERATOR` was chosen so they would, and
- * `check-firmware-colors.py` holds both sides to it — but a table keyed by the
+ * `check-firmware-xt.mjs` holds both sides to it — but a table keyed by the
  * origin board's coordinates paints the origin's rows onto every board in a tiled
  * grid rather than each board's own. The generator is also what lets the whole
- * scheme go out as one `K` frame and keep working after this app is closed.
+ * scheme go out as one `Y` frame and keep working after this app is closed.
  */
 function defaultPreset(): Preset {
   return {
@@ -127,8 +113,6 @@ export const presetState = $state({
    * so instead of looking broken.
    */
   pushedPitch: null as string | null,
-  /** The colour-generator frame the board is believed to be running, as hex. */
-  pushedColorgen: null as string | null,
   /**
    * What the boards' colours were last brought up to date with — everything a
    * colour push depends on, as one string (see `colorsSignature`). Null until
@@ -296,14 +280,8 @@ function normalisePitch(raw: any): PitchMap {
           : DEFAULT_PITCH_GENERATOR.referenceHz,
     };
   }
-
-  if (raw.overrides && typeof raw.overrides === "object") {
-    for (const [k, v] of Object.entries(raw.overrides as Record<string, any>)) {
-      if (v && Number.isFinite(v.w) && Number.isFinite(v.h)) {
-        m.overrides[k] = { w: Number(v.w), h: Number(v.h) };
-      }
-    }
-  }
+  // Older documents may carry per-key `overrides`. Nothing ever created them
+  // and the board never played them, so they are dropped.
   return m;
 }
 
@@ -412,9 +390,6 @@ export function updateColorGenerator(patch: Partial<GeneratorParams>): void {
 /**
  * Update the active preset's pitch generator.
  *
- * Overrides are left alone: a reassigned pitch is a decision the user made, and
- * retuning is not a reason to discard it.
- *
  * The colour rows follow the layout and the anchor, so changing either re-pushes
  * the colours too. The tuning does not move a single accidental, and dragging it
  * must not drag the LEDs along (see `schedulePush`), so it pushes pitch alone.
@@ -460,13 +435,6 @@ function recolourFromTuning(): boolean {
   activeColors().generator = { ...g, ...autoColorsFor(g, fifthCents(tuning)) };
   return true;
 }
-
-// Mutators for per-key pitch overrides are deliberately absent. The data model
-// carries them -- `pitchOn` resolves them, storage and the JSON interchange
-// round-trip them, and the Preset tab lists any it finds -- but `P` pushes
-// parameters, not a table, so a reassigned key cannot reach the board yet.
-// Writing setters now would mean guessing at an editing flow before the command
-// that has to carry it exists.
 
 // --- managing the list -----------------------------------------------------
 
@@ -533,7 +501,7 @@ export function selectPreset(index: number): void {
  *
  * Two routes, and which one is taken matters for more than bandwidth.
  *
- * `K` sends the GENERATOR — forty bytes the firmware evaluates per key at
+ * `Y` sends the GENERATOR — 86 bytes the firmware evaluates per key at
  * absolute coordinates, propagated down the mesh tree. It is preferred whenever
  * the mapping is procedural, because it is the only route that keeps working
  * once we are gone: a board hot-plugged or power-cycled later learns its colours
@@ -541,7 +509,7 @@ export function selectPreset(index: number): void {
  *
  * `L` sends a rendered 93-byte table per board, which is the only way to express
  * hand-painted keys. It is sent for boards carrying explicit colours, AFTER the
- * `K` frame so it lands on top of the generated base rather than under it.
+ * `Y` frame so it lands on top of the generated base rather than under it.
  *
  * Firmware predating the mesh has neither `L` nor `T`, so when no topology has
  * been seen we fall back to the original `C` frame for the attached board.
@@ -571,7 +539,7 @@ function colorsSignature(): string {
     geometry: [g.layout, g.rotation ?? 0, g.anchorNote, g.anchorKey],
     // Wrapped rows change with the EDO; nothing else about the tuning moves a colour.
     wrap: wrapPeriod(activeColors().generator, g),
-    caps: [canPushColorgen(), colorgenCaps()],
+    canGenerate: canPushColorgen(),
     seen: mesh.seen,
     grid: colorsAreSelfSufficient() ? null : mesh.boards.map((b) => [b.ox, b.oy]),
   });
@@ -594,13 +562,8 @@ async function sendColors(): Promise<void> {
     return;
   }
 
-  const gen = canPushColorgen()
-    ? colorgenFrame(m.generator, pitchGen, colorgenCaps())
-    : null;
-  if (gen) {
-    await sendBytes(gen);
-    presetState.pushedColorgen = frameHex(gen);
-  }
+  const gen = canPushColorgen() ? colourFrame(m.generator, pitchGen) : null;
+  if (gen) await sendBytes(gen);
 
   // With the generator pushed and nothing painted over it, the boards have
   // everything they need — including the ones not attached yet.
@@ -629,22 +592,13 @@ export function colorsAreSelfSufficient(): boolean {
   return (
     canPushColorgen() &&
     Object.keys(m.colors).length === 0 &&
-    colorgenFrame(m.generator, activePitch().generator, colorgenCaps()) !== null
+    colourFrame(m.generator, activePitch().generator) !== null
   );
 }
 
-/** True when the attached firmware understands `K`. */
+/** True when the attached firmware understands `Y`. */
 export function canPushColorgen(): boolean {
-  return ui.connected && fwAtLeast(...COLORGEN_PUSH_FW);
-}
-
-/** What the attached firmware's colour generator can do. */
-export function colorgenCaps(): ColorgenCaps {
-  return {
-    partitions: ui.connected && fwAtLeast(...COLORGEN_PARTITIONS_FW),
-    lighten: ui.connected && fwAtLeast(...COLORGEN_LIGHTEN_FW),
-    wrap: ui.connected && fwAtLeast(...COLORGEN_WRAP_FW),
-  };
+  return ui.connected && fwAtLeast(...XT_FW);
 }
 
 /**
@@ -655,15 +609,13 @@ export function colorgenCaps(): ColorgenCaps {
  * version to ask.
  */
 export function colorGenerationLimit(): "none" | "firmware" | "too-many" {
-  const g = activeColors().generator;
-  const pitchGen = activePitch().generator;
-  if (colorgenFrame(g, pitchGen, ui.connected ? colorgenCaps() : COLORGEN_CAPS_LATEST)) return "none";
-  return colorgenFrame(g, pitchGen, COLORGEN_CAPS_LATEST) ? "firmware" : "too-many";
+  if (colourFrame(activeColors().generator, activePitch().generator) === null) return "too-many";
+  return ui.connected && !canPushColorgen() ? "firmware" : "none";
 }
 
-/** True when the attached firmware understands `P`. */
+/** True when the attached firmware understands `X`. */
 export function canPushPitch(): boolean {
-  return ui.connected && fwAtLeast(...PITCH_PUSH_FW);
+  return ui.connected && fwAtLeast(...XT_FW);
 }
 
 /**
@@ -674,11 +626,11 @@ export function canPushPitch(): boolean {
  * coordinates, so the master is the only board that needs a tuning at all.
  *
  * Gated on firmware version, and that gate is load-bearing rather than polite.
- * A 0.6.0 board ignores the unknown `P` command byte but then reads the 16
+ * An older board ignores the unknown `X` command byte but then reads the 42
  * PAYLOAD bytes as commands — and 0x43 ('C') or 0x4C ('L') are entirely
- * reachable values in a millicent count or a signed matrix entry, either of
- * which would drop that board into a 97-byte colour collect and swallow the
- * rest of the stream.
+ * reachable values in a float or a signed vector entry, either of which would
+ * drop that board into a 97-byte colour collect and swallow the rest of the
+ * stream.
  */
 export async function pushPitch(): Promise<void> {
   if (!canPushPitch()) return;
@@ -689,7 +641,9 @@ export async function pushPitch(): Promise<void> {
 
 /** What a pitch push sends: the tuning, and the output mode where the firmware has it. */
 function pitchFrames(): Uint8Array[] {
-  const frames = [pitchFrame(activePitch(), canPushReference())];
+  const frames: Uint8Array[] = [];
+  const pitch = pitchFrame(activePitch());
+  if (pitch) frames.push(pitch);
   if (canPushOutput()) frames.push(outputFrame(activeScalaMap()));
   return frames;
 }
@@ -749,19 +703,6 @@ export function pitchIsStale(): boolean {
   return presetState.pushedPitch !== pitchFrames().map(frameHex).join("");
 }
 
-/** True when the attached firmware can be given a concert pitch. */
-export function canPushReference(): boolean {
-  return ui.connected && fwAtLeast(...PITCH_REFERENCE_FW);
-}
-
-/**
- * True when the preset asks for a concert pitch the attached board cannot be
- * given, so it sounds with every C on a 12-TET C instead.
- */
-export function referenceIsIgnored(): boolean {
-  return canPushPitch() && !canPushReference() && referenceOffsetMilli(activePitch().generator) !== 0;
-}
-
 /**
  * Bring the boards up to date with the active preset, if they are not.
  *
@@ -805,7 +746,6 @@ export function schedulePush(what: { colors?: boolean; pitch?: boolean }): void 
 /** Forget what the board is running — on disconnect, where it may change. */
 export function resetPushed(): void {
   presetState.pushedPitch = null;
-  presetState.pushedColorgen = null;
   presetState.pushedColors = null;
 }
 

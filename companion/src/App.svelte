@@ -56,9 +56,9 @@
       ok = await serial.connect({
         onLine(line) {
           if (parseMeshLine(line)) return;
-          // Capability gate for `P`: retuning needs 0.7.0. Sending a binary
-          // command to firmware that lacks it is worse than not sending it —
-          // the payload bytes get re-read as commands.
+          // Capability gate for `X` and `Y` (presets.svelte.ts, XT_FW). Sending
+          // a binary command to firmware that lacks it is worse than not
+          // sending it — the payload bytes get re-read as commands.
           const fw = line.match(/fw=miso (\d+\.\d+\.\d+)/);
           if (fw) ui.fwVersion = fw[1];
           const ev = line.match(

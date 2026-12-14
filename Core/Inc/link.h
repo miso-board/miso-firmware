@@ -55,8 +55,9 @@ typedef enum {
 #define LINK_MSG_KEYEV      0x14
 #define LINK_MSG_KEYSTATE   0x15
 #define LINK_MSG_COLOR      0x16
-#define LINK_MSG_COLORGEN   0x17
-#define LINK_MSG_COLORGEN_XT 0x18  /* since 0.13.0; older boards ignore it */
+/* 0x17 carried the meantone colour block before 0.14.0. It is not reused, so a
+ * board still on older firmware ignores today's block rather than misreading it. */
+#define LINK_MSG_COLORGEN   0x18
 
 /* Large enough for a whole colour frame in one message (4 bytes of target
  * coordinate + 93 of RGB = 97), so the mesh layer needs no fragmentation.

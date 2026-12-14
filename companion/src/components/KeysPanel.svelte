@@ -12,7 +12,7 @@
 
   import BoardView, { type ViewCell } from "./BoardView.svelte";
   import {
-    noteName, pitchOn, isOverridden, midiFor, hzAt, tuningError, referenceOf,
+    noteName, pitchOn, keyMidi, keyCents, hzOfMidiCents, tuningError,
   } from "../lib/tuning";
   import { colorAt } from "../lib/colorMaps";
   import { swatchStyle, ledColor } from "../lib/ledColor";
@@ -46,7 +46,6 @@
     bend: number;
     cents: number;
     hz: number;
-    overridden: boolean;
   }
   interface Row {
     cell: ViewCell;
@@ -57,17 +56,16 @@
   // One entry per key in the whole grid.
   const rows = $derived.by<Row[]>(() => {
     const colors = activeColors();
-    const t = gen.tuning;
-    const ref = referenceOf(gen);
     return gridCells().map((c) => {
       const color = colorAt(colors, gen, c.x, c.y);
       let sound: Sounding | null = null;
-      if (!invalid) {
-        const p = pitchOn(pitch, c.x, c.y);
-        const m = midiFor(p, t, gen.bendSemitones, ref);
+      // What the board itself works out for this key, from the same frame.
+      const m = invalid ? null : keyMidi(gen, c.x, c.y);
+      const cents = invalid ? null : keyCents(gen, c.x, c.y);
+      if (m && cents !== null) {
         sound = {
-          name: noteName(p), note: m.note, bend: m.bend, cents: m.cents,
-          hz: hzAt(t, p, ref), overridden: isOverridden(pitch, c.x, c.y),
+          name: noteName(pitchOn(pitch, c.x, c.y)), note: m.note, bend: m.bend, cents: m.cents,
+          hz: hzOfMidiCents(cents),
         };
       }
       const label =
@@ -89,7 +87,6 @@
                    + ` · ${sound.hz.toFixed(2)} Hz`
                  : "")
                + ` · ${color} · LED ${c.led} · sensor ${c.sensor}`
-               + (sound?.overridden ? " · pitch set by hand" : "")
                + (mesh.boards.length > 1 ? ` · board ${c.board.uid}` : ""),
         },
         sound,
@@ -109,7 +106,6 @@
   // still coloured by the generator.
   const painted = $derived(paintedCount());
 
-  const overrideCount = $derived(Object.keys(pitch.overrides).length);
   const hoveredRow = $derived(hovered ? rows.find((r) => r.cell.key === hovered!.key) : undefined);
 
   function useCustom() {
@@ -195,7 +191,6 @@
           bend <b style="color: var(--text)">{s.bend}</b>
           ({s.cents.toFixed(1)}¢)
           · <b style="color: var(--text)">{s.hz.toFixed(2)} Hz</b>
-          {#if s.overridden}· <b style="color: var(--warn)">pitch set by hand</b>{/if}
         {/if}
         · <b style="color: var(--text)">{c.hex}</b>
         · <b style="color: var(--text)">{Math.round(c.intensity * 100)}%</b> brightness
@@ -207,7 +202,6 @@
     {#if !invalid}
       <span class="mono text-xs" style="color: var(--text-dim)">
         {rows.length} keys · {distinctPitches} distinct pitches
-        {#if overrideCount > 0}· {overrideCount} set by hand{/if}
       </span>
     {/if}
   </div>
@@ -218,29 +212,6 @@
     </p>
   {/if}
 </section>
-
-{#if overrideCount > 0}
-  <section
-    class="mb-3.5 rounded-lg border p-4"
-    style="background: var(--panel); border-color: var(--line); box-shadow: var(--shadow)"
-  >
-    <h2 class="m-0 mb-1 text-[11px] font-semibold uppercase tracking-[0.14em]" style="color: var(--text-dim)">
-      Pitches set by hand
-    </h2>
-    <p class="m-0 mb-2 text-xs" style="color: var(--text-dim)">
-      These came from an imported preset. They override the generator in this app, but the board is
-      retuned by parameters rather than a per-key table, so it still plays the generated pitch for
-      them — per-key editing lands with the firmware command that can carry it.
-    </p>
-    <ul class="mono m-0 flex list-none flex-wrap gap-x-4 gap-y-0.5 p-0 text-xs">
-      {#each rows.filter((r) => r.sound?.overridden) as r}
-        <li style="color: var(--text-dim)">
-          <b style="color: var(--text)">{r.cell.x},{r.cell.y}</b> → {r.sound?.name}
-        </li>
-      {/each}
-    </ul>
-  </section>
-{/if}
 
 <style>
   .btn {
