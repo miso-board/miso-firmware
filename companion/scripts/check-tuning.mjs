@@ -1284,12 +1284,17 @@ section("18. layouts: worked out from the scale, the Harmonic Table where it mea
 
   // Step names outside the diatonic come from the scale itself.
   {
-    const g = pitchMapFor({ tuning: { ...edoTuning(31), depth: 5 } }).generator;
+    const g = pitchMapFor({ tuning: { ...edoTuning(31), depth: 5, nameDepth: 5 } }).generator;
     ok(/^1L · /.test(stepName(g, 1, 0)) && /^1s · /.test(stepName(g, 0, 1)) && /^1L − 1s · /.test(stepName(g, 1, -1)),
        "7L 5s Bosanquet: east a large step, down-right a small one, up-right their difference",
        `${stepName(g, 1, 0)} / ${stepName(g, 0, 1)} / ${stepName(g, 1, -1)}`);
-    const w = pitchMapFor({ tuning: { ...edoTuning(12), depth: 5 } }).generator;
+    const w = pitchMapFor({ tuning: { ...edoTuning(12), depth: 5, nameDepth: 5 } }).generator;
     ok(/^1 step · 100\.0¢$/.test(stepName(w, 1, 0)), "12 equal notes: east is one step of 100¢", stepName(w, 1, 0));
+    // Named as the diatonic, as they are by default, the same steps get its names.
+    const c = pitchMapFor({ tuning: { ...edoTuning(31), depth: 5 } }).generator;
+    ok(stepName(c, 1, 0) === "diatonic semitone" && stepName(c, 0, 1) === "chromatic semitone",
+       "7L 5s named as the diatonic: east a diatonic semitone, down-right a chromatic one",
+       `${stepName(c, 1, 0)} / ${stepName(c, 0, 1)}`);
     ok(stepName(pitchMapFor({}).generator, 1, 0) === "whole tone", "the diatonic keeps meantonal's names");
   }
 }
@@ -1316,12 +1321,12 @@ section("19. names: the diatonic as everyone names it, any other scale lettered 
     }
   }
   ok(hasDiatonicLetters(edoTuning(7)) && !hasDiatonicLetters(fifthTuning(680)) &&
-     !hasDiatonicLetters({ ...edoTuning(31), depth: 5 }),
-     "7-EDO keeps the diatonic's letters; 2L 5s and 7L 5s get their own");
+     !hasDiatonicLetters({ ...edoTuning(31), depth: 5, nameDepth: 5 }),
+     "7-EDO keeps the diatonic's letters; 2L 5s, and 7L 5s named as itself, get their own");
 
   // Every pitch has one name, and the name gives the pitch back.
   const SCALES = [
-    edoTuning(31), { ...edoTuning(31), depth: 5 }, { ...edoTuning(12), depth: 5 }, fifthTuning(680),
+    edoTuning(31), { ...edoTuning(31), depth: 5, nameDepth: 5 }, { ...edoTuning(12), depth: 5, nameDepth: 5 }, fifthTuning(680),
     { period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 440 }, depth: 5 },
     { period: OCTAVE, generator: { kind: "cents", cents: 234.5 }, depth: 6 },
     { period: { kind: "division", parts: 2 }, generator: { kind: "cents", cents: 105 }, depth: 4 },
@@ -1339,7 +1344,7 @@ section("19. names: the diatonic as everyone names it, any other scale lettered 
     ok(round && seen.size === 7 * 61, `${JSON.stringify(t)}: every pitch has its own name, and it reads back`, first);
   }
 
-  const t75 = { ...edoTuning(31), depth: 5 };
+  const t75 = { ...edoTuning(31), depth: 5, nameDepth: 5 };
   ok(pitchName(t75, { p: 0, g: 0 }) === "A4" && letterName(t75, 1) === "B" && letterName(t75, 11) === "L" &&
      pitchName(t75, { p: 1, g: 0 }) === "A5" && pitchName(t75, { p: -1, g: 0 }) === "A3",
      "7L 5s: the reference is A4, the letters run A to L, the number counts periods");
@@ -1406,7 +1411,7 @@ section("20. colours: chain levels, runs, wrap and landmarks in any scale");
   } = await import("../src/lib/colorMaps.ts");
   const { keyCents, pitchName } = await import("../src/lib/tuning.ts");
 
-  const t75 = { ...edoTuning(31), depth: 5 };
+  const t75 = { ...edoTuning(31), depth: 5, nameDepth: 5 };
   ok(chainShape(t75).sigma === -1 && chainShape(t75).notes === 12 && chainShape(edoTuning(31)).sigma === 1,
      "7L 5s in 31-EDO runs its chain downward (σ = −1), the diatonic upward");
   ok(chainName(t75, 0) === "A" && chainName(t75, -1) === "F♯" && chainName(t75, 12) === "A♭",
@@ -1538,6 +1543,89 @@ section("20. colours: chain levels, runs, wrap and landmarks in any scale");
     ok(kept.custom.letters.join() === "3,9" && kept.custom.amount === 100 && kept.bosanquet.letters.join() === "4",
        "stored landmarks are cleaned: letters deduplicated and in range, the amount clamped");
   }
+}
+
+// --- 21. the scale that names the notes ------------------------------------------
+
+section("21. naming depth: the diatonic by default, or any depth asked for");
+{
+  const { diatonicDepth, namesDepth, withNamesDepth, renameNote, keyName, pitchName, normaliseTuning, tuningError,
+          scaleLetterName, scaleLetterOrder } = await import("../src/lib/tuning.ts");
+  const { colourFrame, defaultGenerator, generateColorAt } = await import("../src/lib/colorMaps.ts");
+
+  ok(diatonicDepth(edoTuning(31)) === 4 && diatonicDepth(edoTuning(7)) === 4 && diatonicDepth(fifthTuning(680)) === null &&
+     diatonicDepth(fifthTuning(720)) === null && diatonicDepth({ ...fifthTuning(503), depth: 2 }) === 4 &&
+     diatonicDepth({ period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 440 }, depth: 5 }) === null,
+     "the diatonic is found wherever a fifth (or the fourth) of the octave makes one, at any depth played");
+  ok(namesDepth({ ...edoTuning(31), depth: 3 }) === 4 && namesDepth({ ...edoTuning(31), depth: 6 }) === 4 &&
+     namesDepth({ ...fifthTuning(680), depth: 5 }) === 5 && namesDepth({ ...edoTuning(31), depth: 5, nameDepth: 6 }) === 6 &&
+     namesDepth({ ...edoTuning(31), depth: 5, nameDepth: 20 }) === 7,
+     "names default to the diatonic's depth, else the depth played; one asked for is kept, short of the halt");
+
+  // A pentatonic and a chromatic, spelled as meantonal spells them.
+  for (const tuning of [{ ...edoTuning(31), depth: 3 }, { ...edoTuning(31), depth: 5 }, { ...edoTuning(12), depth: 5 },
+                        { ...edoTuning(19), depth: 2 }]) {
+    for (const layout of ["bosanquet", "wicki-hayden"]) {
+      const g = pitchMapFor({ tuning, layout }).generator;
+      let same = true, first = "";
+      for (const [x, y] of gridCoords(3)) {
+        const a = keyName(g, x, y), b = noteName(generatePitchAt(g, x, y));
+        if (a !== b && same) { same = false; first = `${x},${y}: ${a} vs ${b}`; }
+      }
+      ok(same, `${JSON.stringify(tuning)} ${layout}: every key spelled in the diatonic's letters, as meantonal spells it`, first);
+    }
+  }
+
+  const t4 = edoTuning(31), t5 = { ...edoTuning(31), depth: 5 };
+  ok(renameNote(t4, t5, "D4") === "D4" && renameNote(t4, { ...t5, nameDepth: 5 }, "D4") === "J3" &&
+     renameNote(t4, { ...t5, nameDepth: 3 }, "C♯4") === "E♭3" && renameNote({ ...t5, nameDepth: 3 }, t4, "E♭3") === "C♯4",
+     "a deeper scale keeps the diatonic's names; named by itself or a parent, they change (C♯4 is 2L 3s's E♭3, and back)",
+     renameNote(t4, { ...t5, nameDepth: 3 }, "C♯4"));
+  ok(pitchName({ ...t5, nameDepth: 6 }, { p: 0, g: 0 }) === "A4" && pitchName({ ...edoTuning(31), depth: 2, nameDepth: 2 }, { p: 0, g: 1 }) !== null,
+     "a child's or a parent's letters are plain letters");
+
+  ok(!("nameDepth" in withNamesDepth(t5, 4)) && withNamesDepth(t5, 5).nameDepth === 5 &&
+     !("nameDepth" in withNamesDepth({ ...fifthTuning(680), depth: 5, nameDepth: 3 }, 5)),
+     "a naming depth that is the automatic one is stored as automatic, so it goes on following");
+  ok(normaliseTuning({ ...t5, nameDepth: 6 }).nameDepth === 6 && !("nameDepth" in normaliseTuning(t5)) &&
+     tuningError({ ...t5, nameDepth: 2.5 }) !== null && tuningError({ ...t5, nameDepth: -1 }) !== null &&
+     tuningError({ ...t5, nameDepth: 6 }) === null,
+     "a stored naming depth is kept, and must be a whole depth");
+
+  // Names are names only: the colours, and both frames, are the scale played's
+  // whatever names it.
+  const ROWS = ["#000001", "#000002", "#000003", "#000004", "#000005"];
+  const schemes = [
+    { ...defaultGenerator(), palette: ROWS, startAccidental: -2, brightness: 100 },
+    { ...defaultGenerator(), scheme: "piano", brightness: 100 },
+    { ...defaultGenerator(), brightness: 100, landmarks: { ...defaultGenerator().landmarks,
+      bosanquet: { on: true, letters: [0, 2, 4], amount: 50 }, "wicki-hayden": { on: true, letters: [1, 3], amount: 50 } } },
+  ];
+  for (const base of [{ ...edoTuning(31), depth: 3 }, { ...edoTuning(31), depth: 5 }, { ...edoTuning(12), depth: 5 },
+                      { ...fifthTuning(680), depth: 5 }]) {
+    for (const nameDepth of [2, 3, 4, 5, 6]) {
+      const named = { ...base, nameDepth };
+      let same = true;
+      for (const layout of ["bosanquet", "wicki-hayden"]) {
+        // The anchor and concert pitch renamed, as the app renames them, so they are the same pitches.
+        const as = (tuning) => ({ tuning, layout, anchorNote: renameNote(base, tuning, "D4"), referenceNote: renameNote(base, tuning, "C4") });
+        const a = pitchMapFor(as(base)).generator, b = pitchMapFor(as(named)).generator;
+        for (const scheme of schemes) {
+          const fa = colourFrame(scheme, a), fb = colourFrame(scheme, b);
+          if (String(fa) !== String(fb)) same = false;
+          for (const [x, y] of gridCoords(1)) if (generateColorAt(scheme, a, x, y) !== generateColorAt(scheme, b, x, y)) same = false;
+        }
+        if (String(pitchFrame(pitchMapFor(as(base)))) !== String(pitchFrame(pitchMapFor(as(named))))) same = false;
+      }
+      ok(same, `${JSON.stringify(base)} named at depth ${nameDepth}: the same colours and frames`);
+    }
+  }
+
+  // The colours' letters are the scale played's, said in the naming letters.
+  ok(scaleLetterOrder({ ...edoTuning(31), depth: 3 }).map((i) => scaleLetterName({ ...edoTuning(31), depth: 3 }, i)).join(" ") === "C D F G A" &&
+     scaleLetterOrder(edoTuning(31)).map((i) => scaleLetterName(edoTuning(31), i)).join(" ") === "C D E F G A B" &&
+     scaleLetterOrder({ ...fifthTuning(680), depth: 5 }).map((i) => scaleLetterName({ ...fifthTuning(680), depth: 5 }, i)).join(" ") === "A B C D E F G H I",
+     "landmark letters: the pentatonic's are C D F G A, the diatonic's from C, plain letters from A");
 }
 
 // --- summary ---------------------------------------------------------------

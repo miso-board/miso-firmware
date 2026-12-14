@@ -342,6 +342,11 @@ export interface Tuning {
   period: Period;
   generator: Generator;
   depth: number;
+  /**
+   * The depth of the scale the notes are named in, if not the automatic one
+   * (see `namesDepth`). Kept as asked, like `depth`, and clamped where it is used.
+   */
+  nameDepth?: number;
 }
 
 export const OCTAVE: Period = { kind: "ratio", ratio: 2 };
@@ -473,7 +478,9 @@ export function normaliseTuning(raw: any): Tuning {
     : null;
   if (period === null || generator === null) return DEFAULT_TUNING;
   const depth = Number.isFinite(raw.depth) ? Number(raw.depth) : DIATONIC_DEPTH;
-  return { period, generator, depth };
+  const out: Tuning = { period, generator, depth };
+  if (Number.isFinite(raw.nameDepth)) out.nameDepth = Number(raw.nameDepth);
+  return out;
 }
 
 /**
@@ -504,6 +511,9 @@ export function tuningError(t: Tuning): string | null {
   if (!Number.isInteger(t.depth) || t.depth < 0 || t.depth > MAX_DEPTH) {
     return `The depth must be a whole number from 0 to ${MAX_DEPTH}.`;
   }
+  if (t.nameDepth !== undefined && !(Number.isInteger(t.nameDepth) && t.nameDepth >= 0 && t.nameDepth <= MAX_DEPTH)) {
+    return `The naming depth must be a whole number from 0 to ${MAX_DEPTH}.`;
+  }
   if (xtTuningOf(t) === null) return "Xentonal can't make a tuning of this generator.";
   return null;
 }
@@ -533,19 +543,29 @@ export function edoOf(t: Tuning): number | null {
   return edoOfTuning(t)?.edo ?? null;
 }
 
-/**
- * Whether the scale is the diatonic: 5L 2s on the octave, or 7-EDO, where its
- * two step sizes meet. Its notes are named F G A B C D E with octave numbers,
- * as everywhere else in music, and its intervals get their usual names. Any
- * other scale, 2L 5s included, is lettered A, B, C … from the reference (see
- * `pitchName`).
- */
-export function hasDiatonicLetters(t: Tuning): boolean {
-  if (!isOctave(t.period)) return false;
-  const mos = scaleOf(t);
+/** Whether a scale is the diatonic: 5L 2s, or seven equal notes, where its two step sizes meet. */
+function isDiatonic(mos: Mos | null): boolean {
   if (mos?.notes !== 7) return false;
   const s = mos.signature;
   return s === null || (s.large === 5 && s.small === 2);
+}
+
+/**
+ * Whether the notes are named as the diatonic's: F G A B C D E with octave
+ * numbers, as everywhere else in music, and intervals with their usual names.
+ * True when the scale that names the notes (`namesScaleOf`) is the diatonic on
+ * the octave, whichever scale is played: a pentatonic or a 12-note chromatic
+ * is spelled in the diatonic's letters, sharps and flats. Any other naming
+ * scale, 2L 5s included, is lettered A, B, C … from the reference (see
+ * `pitchName`).
+ */
+export function hasDiatonicLetters(t: Tuning): boolean {
+  return isOctave(t.period) && isDiatonic(namesScaleOf(t));
+}
+
+/** Whether the scale played, not the one naming it, is the diatonic on the octave. */
+export function playsDiatonic(t: Tuning): boolean {
+  return isOctave(t.period) && isDiatonic(scaleOf(t));
 }
 
 /**
@@ -640,10 +660,78 @@ export function scaleOf(t: Tuning): Mos | null {
   return xt === null || depth === null ? null : Mos.fromTuning(xt, depth);
 }
 
+/**
+ * The depth at which a tuning's scale is the diatonic on the octave, if it
+ * ever is: 4 for any fifth from 7-EDO's to 720¢ exclusive (and the fourths
+ * that make the same chain). Null otherwise.
+ */
+export function diatonicDepth(t: Tuning): number | null {
+  const xt = xtTuning(t);
+  const deepest = deepestDepth(t);
+  if (xt === null || deepest === null || !isOctave(t.period)) return null;
+  for (let d = 0; d <= deepest; d++) {
+    const mos = Mos.fromTuning(xt, d);
+    if (mos === null || mos.notes > 7) return null;
+    if (isDiatonic(mos)) return d;
+  }
+  return null;
+}
+
+/**
+ * The depth notes are named at when none is asked for: the diatonic's, if the
+ * tuning has one, so its other scales are spelled as everyone spells them
+ * (C D E G A, C C♯ D … B); otherwise the scale played.
+ */
+export function autoNamesDepth(t: Tuning): number | null {
+  return diatonicDepth(t) ?? effectiveDepth(t);
+}
+
+/**
+ * The depth of the scale that names the notes: the one asked for
+ * (`Tuning.nameDepth`), kept within where the descent goes, or else
+ * `autoNamesDepth`. It may be shallower or deeper than the scale played, to
+ * read a scale in its parent's or a child's letters. It changes names only:
+ * colours are always counted in the scale played.
+ */
+export function namesDepth(t: Tuning): number | null {
+  const deepest = deepestDepth(t);
+  if (deepest === null) return null;
+  if (t.nameDepth !== undefined) return Math.min(Math.max(t.nameDepth, 0), deepest);
+  return autoNamesDepth(t);
+}
+
+const namesCache = new Map<string, Mos | null>();
+
+/** The scale that names a tuning's notes, at `namesDepth`. */
+export function namesScaleOf(t: Tuning): Mos | null {
+  const id = JSON.stringify(t);
+  const hit = namesCache.get(id);
+  if (hit !== undefined) return hit;
+  const xt = xtTuning(t);
+  const depth = namesDepth(t);
+  const out = xt === null || depth === null ? null : Mos.fromTuning(xt, depth);
+  if (namesCache.size > 64) namesCache.clear();
+  namesCache.set(id, out);
+  return out;
+}
+
+/**
+ * The tuning with notes named at `depth`: stored as automatic (no
+ * `nameDepth`) where that is what automatic gives, so it goes on following
+ * the scale, or the diatonic, from there.
+ */
+export function withNamesDepth(t: Tuning, depth: number): Tuning {
+  const { nameDepth: _, ...rest } = t;
+  return depth === autoNamesDepth(t) ? rest : { ...rest, nameDepth: depth };
+}
+
 // --- Names ------------------------------------------------------------------
 //
-// A note is named by its scale, through Xentonal (`Mos.name`): a letter, the
+// A note is named by a scale, through Xentonal (`Mos.name`): a letter, the
 // number of chromas it is raised or lowered by, and which period it is in.
+// The naming scale is the diatonic wherever the tuning has one, whatever the
+// depth played, and otherwise the scale played; either can be changed to any
+// other depth of the same tuning (`namesDepth`).
 //
 //  - The diatonic (5L 2s on the octave) is named as everyone names it: letters
 //    F G A B C D E, sharps and flats, and octave numbers that change at C. The
@@ -674,9 +762,39 @@ function plainIndex(s: string): number {
   return n - 1;
 }
 
-/** The name of letter `i` (counted from the reference's) in a tuning's scale. */
+/**
+ * The name of letter `i` (counted from the reference's) of the naming scale.
+ * For a letter of the scale played, which is what colours count, see `scaleLetterName`.
+ */
 export function letterName(t: Tuning, i: number): string {
   return hasDiatonicLetters(t) ? DIATONIC_LETTERS[((i % 7) + 7) % 7] : plainLetter(i);
+}
+
+/**
+ * Letter `i` of the scale played, named in the naming scale, without a
+ * register: the pentatonic's letters are F G A C D when it is named as the diatonic.
+ */
+export function scaleLetterName(t: Tuning, i: number): string {
+  const u = scaleOf(t)?.natural(i);
+  return (u && pitchName(t, u, { register: false })) ?? letterName(t, i);
+}
+
+/**
+ * The letters of the scale played, in scale order, for showing in a row: from
+ * C where they are named as the diatonic (as a piano reads, C D E F G A B, or
+ * C D F G A in the pentatonic), else from the reference's letter.
+ */
+export function scaleLetterOrder(t: Tuning, max = Infinity): number[] {
+  const mos = scaleOf(t);
+  const n = Math.min(mos?.notes ?? 7, max);
+  let from = 0;
+  if (mos && hasDiatonicLetters(t)) {
+    // The first letter in the octave above the reference's: C5 and up.
+    const up = Array.from({ length: n }, (_, i) => mos.natural(i))
+      .findIndex((u) => u !== null && pitchName(t, u)?.endsWith(String(REFERENCE_REGISTER + 1)));
+    if (up > 0) from = up;
+  }
+  return Array.from({ length: n }, (_, k) => (k + from) % n);
 }
 
 /** A few pitches by their diatonic names, as (p, g) from the reference F4. */
@@ -685,13 +803,13 @@ export const D4_PITCH: PG = { p: -2, g: 3 };
 export const A4_PITCH: PG = { p: -2, g: 4 };
 
 /**
- * The name of a pitch, (p, g) over `den`, in a tuning's scale: "C♯4", or
+ * The name of a pitch, (p, g) over `den`, in a tuning's naming scale: "C♯4", or
  * "D♭3" in another scale. A pitch between letters (a fraction of a small step
  * above one, possible only with `den` > 1) gets "+n/den" after the letter.
  * `register: false` leaves the number off. Null for an unusable tuning.
  */
 export function pitchName(t: Tuning, u: PG, opts: { den?: number; register?: boolean } = {}): string | null {
-  const mos = scaleOf(t);
+  const mos = namesScaleOf(t);
   const den = opts.den ?? 1;
   const nm = mos?.name(u, den);
   if (!mos || !nm) return null;
@@ -709,12 +827,12 @@ export function pitchName(t: Tuning, u: PG, opts: { den?: number; register?: boo
 const ACCIDENTALS = /([♯♭])([⁰¹²³⁴⁵⁶⁷⁸⁹]+)|𝄪|𝄫|♯|♭|#|b|x/gu;
 
 /**
- * The pitch a name stands for in a tuning's scale, as (p, g) from the
+ * The pitch a name stands for in a tuning's naming scale, as (p, g) from the
  * reference; the inverse of `pitchName`. Takes # and b for ♯ and ♭, x for a
  * double sharp, and ♯⁴ for four. Null if it is not a note of the scale.
  */
 export function pitchOfName(t: Tuning, name: string): XtPitch | null {
-  const mos = scaleOf(t);
+  const mos = namesScaleOf(t);
   const m = /^([A-Za-z][A-Z]*)(.*?)(-?\d{1,3})$/u.exec(name.trim());
   if (!mos || !m) return null;
   const letters = m[1][0].toUpperCase() + m[1].slice(1);
@@ -737,7 +855,7 @@ export function pitchOfName(t: Tuning, name: string): XtPitch | null {
 }
 
 /**
- * A name in one tuning's scale, said in another's: the same pitch, renamed.
+ * A name in one tuning's naming scale, said in another's: the same pitch, renamed.
  * What keeps the anchor note and concert pitch where they are when the scale
  * changes underneath them. Unchanged if either tuning cannot name it.
  */
@@ -800,7 +918,7 @@ export const REFERENCE_HZ_MAX = 8000;
 /** Some names of a tuning's notes, for messages: "C4, A4 or F#3" in the diatonic. */
 function exampleNames(t: Tuning): string {
   if (hasDiatonicLetters(t)) return "C4, A4 or F#3";
-  const n = scaleOf(t)?.notes ?? 1;
+  const n = namesScaleOf(t)?.notes ?? 1;
   return n >= 2 ? `A4, ${letterName(t, n - 1)}3 or B#4` : "A4 or A#3";
 }
 

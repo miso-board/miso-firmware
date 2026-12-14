@@ -323,24 +323,44 @@ with its width in cents (`stepName`). Scala files need an EDO of the octave.
 
 ### Note names
 
-Every note is named by its scale, through Xentonal (`pitchName`, `pitchOfName`):
-a letter, sharps or flats counted in the scale's chroma, and a register.
+Every note is named by a scale, through Xentonal (`pitchName`, `pitchOfName`):
+a letter, sharps or flats counted in that scale's chroma, and a register.
+
+**Which scale names the notes** is a depth of its own (`namesDepth`), set
+beside the depth played under Tuning:
+
+- **Automatically**, the diatonic wherever the tuning has one (`diatonicDepth`:
+  a fifth from 7-EDO's up to 720¢, on the octave), whatever depth is played.
+  So a pentatonic reads C D E G A and a 12-note chromatic C C♯ D … B, as anyone
+  used to Western notation would write them. Where the tuning has no diatonic,
+  the scale played names itself.
+- **Asked for**, any other depth of the same tuning (`Tuning.nameDepth`, the
+  − and + beside Names): to read a scale in its parent's letters or a child's.
+  A depth that is the automatic one is stored as automatic (`withNamesDepth`),
+  so it goes on following the depth played; Auto clears it.
+
+**Names are only names.** The naming depth changes nothing the board is sent:
+the colours, rows, piano runs and landmarks are always the scale played's, so
+a pentatonic is coloured as a pentatonic. Its landmark letters are shown in the
+naming letters (`scaleLetterName`): the pentatonic's read C D F G A.
 
 - **The diatonic** — 5L 2s on the octave, and 7-EDO where its two steps meet
   (`hasDiatonicLetters`) — is named as everyone names it: F G A B C D E, octave
   numbers that change at C. Xentonal's reference is F4, so this is exactly
   scientific pitch notation, and `check:tuning` holds every key to meantonal's
-  own spelling.
-- **Any other scale** is lettered A, B, C … up from the reference, which is A4,
-  the number counting periods: in 7L 5s the letters run A to L, and D4 of the
-  diatonic is J3. Past Z they go on AA, AB …
+  own spelling, at the diatonic's depth and the pentatonic's and chromatic's.
+  Its intervals take meantonal's names as well ("whole tone").
+- **Any other naming scale** is lettered A, B, C … up from the reference, which
+  is A4, the number counting periods: in 7L 5s the letters run A to L, and D4
+  of the diatonic is J3. Past Z they go on AA, AB …
 
 Four or more sharps are written with a superscript count (F♯⁴4), so a name reads
 back unambiguously; names are typed with # b x as well as ♯ ♭ 𝄪.
 
-The anchor note and the concert pitch are names in the scale, and a new scale
-**renames** them (`renameNote`, in `updatePitchGenerator`): going from 5L 2s to
-7L 5s turns D4 into J3 and C4 into H3, and every key keeps its pitch. A name the
+The anchor note and the concert pitch are names in the naming scale, and a new
+one **renames** them (`renameNote`, in `updatePitchGenerator`): naming 31-EDO
+by 7L 5s rather than 5L 2s turns D4 into J3 and C4 into H3, and every key keeps
+its pitch. Playing 7L 5s while it is named as the diatonic renames nothing. A name the
 scale does not have is reported, and the anchor falls back to D4's pitch and the
 concert pitch to C4 = 261.63 Hz until it is fixed. The "C4" and "A4" buttons
 are said in the scale's names.
@@ -389,7 +409,7 @@ languages and a wire format:
 | Command | What it proves |
 |---------|----------------|
 | `npm run check` | `svelte-check`: types across the app |
-| `npm run check:tuning` | that Xentonal says what meantonal, an independent speller, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation (every period at every depth to 8 laid out and sent, the scale each depth names, old presets' tunings read in), the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping, Scala files, layouts across tunings and depths (which step each key plays, Wicki-Hayden's tie, names agreeing with sounds, custom layouts), note names (every key in the diatonic as meantonal spells it, every name in eight scales reading back to its pitch, renaming, concert pitch named in any scale) and colours in any scale (rows as chroma levels either way the chain runs, piano runs, wrapping in rows of any size, landmarks on any letter). 23,974 assertions |
+| `npm run check:tuning` | that Xentonal says what meantonal, an independent speller, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation (every period at every depth to 8 laid out and sent, the scale each depth names, old presets' tunings read in), the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping, Scala files, layouts across tunings and depths (which step each key plays, Wicki-Hayden's tie, names agreeing with sounds, custom layouts), note names (every key in the diatonic as meantonal spells it, every name in eight scales reading back to its pitch, renaming, concert pitch named in any scale), colours in any scale (rows as chroma levels either way the chain runs, piano runs, wrapping in rows of any size, landmarks on any letter) and the naming depth (the diatonic found at any depth played, pentatonic and chromatic keys spelled as meantonal spells them, depths asked for, and colours and frames unchanged by any of it). 24,010 assertions |
 | `npm run check:firmware` | compiles `../Core/Src/xtmap.c` and `xentonal.h` **untouched** into a host program, feeds it the app's own `X` and `Y` frames — every offered EDO and historical meantones, meantone at other depths, and tunings on 3/1, 5/1, 8/1, 1\2 and 1\7 of the octave; three layouts and three custom ones, six rotations, three anchors and concert pitches, two bend ranges, ten colour schemes with landmarks on letters up to the mask's 32nd — and requires every key to agree **bit for bit**: the float32 cents, the note, the bend and the colour. 4,995,000 keys of pitch and 8,982,120 of colour, plus the board's built-in defaults byte for byte against the app's default preset |
 | `npm run check:scala` | extracts `mapped_for_xy` and its helpers **verbatim** from `../Core/Src/main.c`, compiles them with clang, and checks every key of a four-board grid gets the channel and note the app expects over EDOs 7 to 72, three layouts, six rotations and two anchors — 40,176 keys — plus four validation cases |
 
@@ -418,7 +438,7 @@ keys in the wrong places rather than an error.
 |---|---|
 | `src/lib/serial.ts` | Web Serial transport, frame parsing, resync |
 | `src/lib/engine.ts` | frame ingestion, per-key stats, press capture |
-| `src/lib/tuning.ts` | tunings (period, generator, depth) and their validation, the layouts (`layoutKeys`, `layoutMatrix`, `stepName`), note names in any scale (`pitchName`, `pitchOfName`, `keyName`), the Xentonal geometry (`xtGeometry`), each key's pitch (`keyCents`, `keyMidi`), `pitchFrame` (`X`) |
+| `src/lib/tuning.ts` | tunings (period, generator, depth, naming depth) and their validation, the layouts (`layoutKeys`, `layoutMatrix`, `stepName`), note names in any scale (`namesDepth`, `pitchName`, `pitchOfName`, `keyName`), the Xentonal geometry (`xtGeometry`), each key's pitch (`keyCents`, `keyMidi`), `pitchFrame` (`X`) |
 | `src/lib/colorMaps.ts` | colour semantics along the scale's chain (rows, piano, partitions, wrap, landmarks), `generateColorAt`, `colourFrame` (`Y`) |
 | `src/lib/xentonal/` | Xentonal's TypeScript port, copied in by `../tools/sync-xentonal.sh`; not edited here |
 | `src/lib/autoColors.ts` | colours worked out from the width of the fifth |

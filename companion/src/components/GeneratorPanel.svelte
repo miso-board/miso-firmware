@@ -8,7 +8,7 @@
   // scale's worth of notes), like a piano, or as a hand-built list of
   // partitions of any widths. Every name comes from the scale (see pitchName).
 
-  import { accidentalLabel, hasDiatonicLetters, isOctave, letterName } from "../lib/tuning";
+  import { accidentalLabel, hasDiatonicLetters, isOctave, playsDiatonic, scaleLetterName, scaleLetterOrder } from "../lib/tuning";
   import { swatchStyle } from "../lib/ledColor";
   import { defaultRowColor } from "../lib/autoColors";
   import {
@@ -30,9 +30,10 @@
   const pitchGen = $derived(activePitch().generator);
   const tuning = $derived(pitchGen.tuning);
   const shape = $derived(chainShape(tuning));
-  const diatonic = $derived(hasDiatonicLetters(tuning));
-  // What one step along the chain is called.
-  const step = $derived(diatonic ? "fifth" : "generator");
+  // Named as the diatonic, the chain is one of fifths; the scale it colours by
+  // is the one played, which may be another (a pentatonic, a chromatic).
+  const step = $derived(hasDiatonicLetters(tuning) ? "fifth" : "generator");
+  const diatonic = $derived(playsDiatonic(tuning));
 
   // --- landmarks ---
 
@@ -45,12 +46,9 @@
       landmarks: { ...defaultLandmarks(), ...gen.landmarks, [layout]: { ...landmark, ...patch } },
     });
   }
-  // The scale's letters, in scale order. The diatonic reads from C, as a piano does.
-  const landmarkLetters = $derived.by(() => {
-    const n = Math.min(shape.notes, LANDMARK_LETTERS_MAX);
-    const from = diatonic ? 4 : 0;
-    return Array.from({ length: n }, (_, k) => (k + from) % n);
-  });
+  // The scale's letters, in scale order: from C, as a piano reads, where they are
+  // named as the diatonic.
+  const landmarkLetters = $derived(scaleLetterOrder(tuning, LANDMARK_LETTERS_MAX));
   function toggleLetter(i: number) {
     const has = landmark.letters.includes(i);
     const letters = has ? landmark.letters.filter((j) => j !== i) : [...landmark.letters, i].sort((a, b) => a - b);
@@ -355,9 +353,9 @@
             class="btn letter"
             style={landmark.letters.includes(i) ? "border-color: var(--accent); color: var(--accent)" : ""}
             aria-pressed={landmark.letters.includes(i)}
-            aria-label="Lighten {letterName(tuning, i)}"
+            aria-label="Lighten {scaleLetterName(tuning, i)}"
             onclick={() => toggleLetter(i)}
-          >{letterName(tuning, i)}</button>
+          >{scaleLetterName(tuning, i)}</button>
         {/each}
       </div>
     </div>

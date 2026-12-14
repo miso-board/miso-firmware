@@ -18,7 +18,7 @@
     effectiveEdo, edoOfTuning, effectiveDepth, deepestDepth, generatorCents, isOctave,
     periodCents, periodName, pitchMapError, referenceOf, referenceError, referenceOffsetCents,
     samePeriod, scaleOf, scaleSignature, tuningError, customLayoutError, customLayoutOf,
-    nameOf, C4_PITCH, A4_PITCH,
+    nameOf, C4_PITCH, A4_PITCH, namesDepth, namesScaleOf, withNamesDepth,
     type Period, type Tuning,
   } from "../lib/tuning";
   import {
@@ -47,6 +47,8 @@
   const scale = $derived(scaleOf(tuning));
   const depth = $derived(effectiveDepth(tuning));
   const deepest = $derived(deepestDepth(tuning));
+  const names = $derived(namesDepth(tuning));
+  const namesScale = $derived(namesScaleOf(tuning));
 
   /**
    * The EDO this generator is the best fifth of, if it is one. Asked of the
@@ -110,6 +112,21 @@
   function stepDepth(dir: -1 | 1) {
     if (depth === null) return;
     setTuning({ depth: depth + dir });
+  }
+
+  /**
+   * Name the notes by a scale one step shallower or deeper: the parent's
+   * letters or a child's. Only the names change (and the colours counted in
+   * them); the notes played do not.
+   */
+  function stepNames(dir: -1 | 1) {
+    if (names === null) return;
+    updatePitchGenerator({ tuning: withNamesDepth(tuning, names + dir) });
+  }
+
+  function autoNames() {
+    const { nameDepth: _, ...rest } = tuning;
+    updatePitchGenerator({ tuning: rest });
   }
 
   // --- concert pitch ---
@@ -198,6 +215,37 @@
           disabled={depth === null || deepest === null || depth >= deepest}
           onclick={() => stepDepth(1)}
         >+</button>
+      </div>
+    </div>
+
+    <div
+      class="field"
+      title="The scale whose letters name the notes. The diatonic, where the tuning has one, so a pentatonic or a 12-note scale is spelled C D E … with sharps and flats; otherwise the scale played. Step it to read the scale in its parent's or a child's letters. Only the names change: the colours still follow the scale played."
+    >
+      Names
+      <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
+        <button
+          class="btn"
+          aria-label="Name the notes by a scale with fewer notes"
+          disabled={names === null || names <= 0}
+          onclick={() => stepNames(-1)}
+        >−</button>
+        <span class="mono depth" aria-live="polite">
+          {#if names !== null && namesScale}
+            {names} · {scaleSignature(namesScale)}
+          {:else}
+            —
+          {/if}
+        </span>
+        <button
+          class="btn"
+          aria-label="Name the notes by a scale with more notes"
+          disabled={names === null || deepest === null || names >= deepest}
+          onclick={() => stepNames(1)}
+        >+</button>
+        {#if tuning.nameDepth !== undefined}
+          <button class="btn" title="Name the notes as the diatonic where there is one, else as the scale played" onclick={autoNames}>Auto</button>
+        {/if}
       </div>
     </div>
   </div>
