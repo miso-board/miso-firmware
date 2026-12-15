@@ -1754,7 +1754,7 @@ section("22. presets: notes stored as pitches; format 1 read and converted");
 
 section("23. MOS tree: every depth's boxes agree with Xentonal's descent");
 {
-  const { mosBoxes, mosInfo, edoGenerators } = await import("../src/lib/mosTree.ts");
+  const { mosBoxes, mosInfo, edoGenerators, stepSizes } = await import("../src/lib/mosTree.ts");
   const { Tuning: XtTuning, Mos: XtMos } = await import("../src/lib/xentonal/index.ts");
   const D = 10, boxes = mosBoxes(D);
   ok([1, 2, 5, 10].every((d) => boxes.filter((b) => b.depth === d).length === 2 ** d) &&
@@ -1787,6 +1787,24 @@ section("23. MOS tree: every depth's boxes agree with Xentonal's descent");
     const e = edoGenerators(4 / 7, 3 / 5, 31).map((g) => `${g.steps}\\${g.edo}`);
     ok(JSON.stringify(e) === JSON.stringify(["3\\5", "4\\7", "7\\12", "10\\17", "11\\19", "13\\22", "15\\26", "16\\27", "17\\29", "18\\31"]),
        "EDO generators in 5L 2s up to 31 are its ends and the meantone-to-superpyth EDOs, each once, smallest first", e.join(" "));
+    const ratios = edoGenerators(4 / 7, 3 / 5, 31).map((g) => {
+      const s = stepSizes(diatonic, g);
+      return `${g.steps}\\${g.edo}=${s.large}:${s.small}`;
+    }).join(" ");
+    ok(ratios === "3\\5=1:0 4\\7=1:1 7\\12=2:1 10\\17=3:1 11\\19=3:2 13\\22=4:1 15\\26=4:3 16\\27=5:1 17\\29=5:2 18\\31=5:3",
+       "in 5L 2s, 7\\12 has steps 2:1, 18\\31 5:3, its ends 1:1 and 1:0", ratios);
+    // Against Xentonal: every EDO generator strictly inside every box to depth 6.
+    let bad = 0, n = 0;
+    for (const b of mosBoxes(6)) {
+      for (const g of edoGenerators(b.lo, b.hi, 60)) {
+        if (Math.abs(g.steps / g.edo - b.lo) < 1e-12 || Math.abs(g.steps / g.edo - b.hi) < 1e-12) continue;
+        const m = XtMos.fromTuning(XtTuning.fromEdo(g.steps, g.edo), b.depth), s = stepSizes(b, g), e = m?.edoSteps(XtTuning.fromEdo(g.steps, g.edo));
+        const want = m && e && (m.sigma > 0 ? { large: e.x, small: e.y } : { large: e.y, small: e.x });
+        n++;
+        if (!want || want.large !== s.large || want.small !== s.small) bad++;
+      }
+    }
+    ok(bad === 0 && n > 1000, `${n} EDO generators inside boxes to depth 6 have the step sizes Xentonal gives`, String(bad));
     const all = edoGenerators(0, 1, 350);
     ok(all.length === 37329 && all.every((g) => g.steps > 0 && g.steps < g.edo) &&
        new Set(all.map((g) => g.steps / g.edo)).size === all.length,

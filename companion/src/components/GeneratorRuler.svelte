@@ -23,7 +23,7 @@
   // `value` it is given and reports changes through `onchange`.
 
   import { onMount, untrack } from "svelte";
-  import { edoGenerators, mosBoxes, mosInfo, signatureOf, type MosBox } from "../lib/mosTree";
+  import { edoGenerators, mosBoxes, mosInfo, signatureOf, stepSizes, type MosBox } from "../lib/mosTree";
 
   interface Props {
     /** The generator, in cents. */
@@ -44,6 +44,7 @@
 
   const MARKS_H = 15; // room under the ruler for the EDO markers' labels
   const MAX_EDO_DEFAULT = 53;
+  const RATIO_Y = 24; // below the ruler: the baseline of a marker's L:s, in the gap a selection opens
   const LABEL_Y = 10; // baseline row for the cent numbers
   const RULER_TOP = 26; // the marker's tip touches this edge
   const RULER_BOTTOM = 58;
@@ -85,7 +86,7 @@
   // The largest EDO whose generators are marked in a selected scale's box.
   let maxEdo = $state(MAX_EDO_DEFAULT);
   // The EDO markers as last drawn, for clicking; and whether one is under the pointer.
-  let drawnEdos: { steps: number; edo: number; x: number; left: number; w: number }[] = [];
+  let drawnEdos: { steps: number; edo: number; x: number; left: number; w: number; label: string; ratio: string }[] = [];
   let overEdo = $state(false);
   // The pending frames of the view's glide and the gap's (below), if running.
   const viewGlide = { id: 0 }, gapGlide = { id: 0 };
@@ -277,8 +278,10 @@
     }
 
     // EDO generators, k\n, inside the selected scale's box: a tick up from
-    // the bottom edge and a label underneath, in the accent colour. Where two
-    // would overlap, the smaller EDO keeps its place and the other is left out.
+    // the bottom edge and a label underneath, in the accent colour, and under
+    // that the scale's step sizes there, L:s (2:1 for 7\12 in 5L 2s). Where
+    // two would overlap, the smaller EDO keeps its place and the other is
+    // left out.
     drawnEdos = [];
     if (selected) {
       const accent = token("--accent");
@@ -295,24 +298,33 @@
         const x = xOf((e.steps / e.edo) * max);
         if (x < LEFT || x > right) continue;
         const label = `${e.steps}\\${e.edo}`;
-        const w = label.length * charW;
+        const sizes = stepSizes(selected, e);
+        const ratio = `${sizes.large}:${sizes.small}`;
+        const w = Math.max(label.length, ratio.length) * charW;
         const left = Math.min(Math.max(x - w / 2, 0), width - w);
         if (!free(left - 3, left + w + 3)) continue;
         taken.fill(1, Math.max(0, Math.floor(left - 3)), Math.min(taken.length, Math.ceil(left + w + 3)));
-        drawnEdos.push({ ...e, x, left, w });
+        drawnEdos.push({ ...e, x, left, w, label, ratio });
       }
       ctx.strokeStyle = accent;
       ctx.fillStyle = accent;
       ctx.lineWidth = 1.5;
       ctx.textAlign = "left";
       ctx.textBaseline = "alphabetic";
+      ctx.textAlign = "center";
       for (const m of drawnEdos) {
         ctx.beginPath();
         ctx.moveTo(m.x, RULER_BOTTOM);
         ctx.lineTo(m.x, RULER_BOTTOM - bodyH * 0.3);
         ctx.stroke();
-        ctx.fillText(`${m.steps}\\${m.edo}`, m.left, RULER_BOTTOM + 12);
+        ctx.fillText(m.label, m.left + m.w / 2, RULER_BOTTOM + 12);
       }
+      // The ratios sit in the gap, so they come in as it opens.
+      ctx.fillStyle = dim;
+      ctx.globalAlpha = Math.max(0, Math.min(1, (gap - (RATIO_Y - MARKS_H)) / (SELECTED_GAP - (RATIO_Y - MARKS_H))));
+      for (const m of drawnEdos) ctx.fillText(m.ratio, m.left + m.w / 2, RULER_BOTTOM + RATIO_Y);
+      ctx.globalAlpha = 1;
+      ctx.textAlign = "left";
       ctx.lineWidth = 1;
     }
 
@@ -592,7 +604,7 @@
 
   /** The EDO marker whose label or tick is at a point, if any. */
   function edoAt(x: number, y: number) {
-    if (y >= RULER_BOTTOM && y < RULER_BOTTOM + MARKS_H) return drawnEdos.find((m) => x >= m.left - 2 && x <= m.left + m.w + 2) ?? null;
+    if (y >= RULER_BOTTOM && y < RULER_BOTTOM + RATIO_Y + 4) return drawnEdos.find((m) => x >= m.left - 2 && x <= m.left + m.w + 2) ?? null;
     const bodyH = RULER_BOTTOM - RULER_TOP;
     if (y >= RULER_BOTTOM - bodyH * 0.3 && y < RULER_BOTTOM) return drawnEdos.find((m) => Math.abs(x - m.x) <= 3) ?? null;
     return null;

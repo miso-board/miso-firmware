@@ -21,6 +21,11 @@ export interface MosBox {
   small: number;
   /** The descent's next move: R where step x is large, L where step y is. */
   next: "L" | "R";
+  /**
+   * The node, M = [a b; c d] (Xentonal's Mos.m): the generator is a·x + b·y
+   * and the period c·x + d·y, x and y the two steps.
+   */
+  m: { a: number; b: number; c: number; d: number };
 }
 
 /** What the catalogue knows of a scale, keyed by its signature ("5L 2s"). */
@@ -53,8 +58,9 @@ export function mosBoxes(maxDepth: number, from = 0, to = 1, minWidth = 0): MosB
     if (hi < from || lo > to || hi - lo < minWidth) return;
     if (depth > 0) {
       // Below the mediant the next move is L, and step y (d of them) is large.
-      out.push({ depth, lo, hi: mid, large: d, small: c, next: "L" });
-      out.push({ depth, lo: mid, hi, large: c, small: d, next: "R" });
+      const m = { a, b, c, d };
+      out.push({ depth, lo, hi: mid, large: d, small: c, next: "L", m });
+      out.push({ depth, lo: mid, hi, large: c, small: d, next: "R", m });
     }
     walk(a + b, b, c + d, d, depth + 1); // M·L
     if (depth > 0) walk(a, a + b, c, c + d, depth + 1); // M·R; from the identity, g < p rules it out
@@ -87,4 +93,17 @@ export function edoGenerators(from: number, to: number, maxEdo: number): EdoGene
     for (let k = k0; k <= k1; k++) if (gcd(k, n) === 1) out.push({ steps: k, edo: n });
   }
   return out;
+}
+
+/**
+ * The sizes of a box's large and small steps, in steps of the EDO, when its
+ * generator is k\\n: 2 and 1 for 7\\12 in 5L 2s. The generator and period are
+ * a·x + b·y = k and c·x + d·y = n; M is unimodular, so x = d·k − b·n and
+ * y = a·n − c·k. At the box's ends one is the other (1:1, equal-stepped) or
+ * the small step is nothing (1:0).
+ */
+export function stepSizes(box: MosBox, g: EdoGenerator): { large: number; small: number } {
+  const { a, b, c, d } = box.m;
+  const x = d * g.steps - b * g.edo, y = a * g.edo - c * g.steps;
+  return box.next === "R" ? { large: x, small: y } : { large: y, small: x };
 }
