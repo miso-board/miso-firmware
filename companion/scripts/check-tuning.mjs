@@ -1754,7 +1754,7 @@ section("22. presets: notes stored as pitches; format 1 read and converted");
 
 section("23. MOS tree: every depth's boxes agree with Xentonal's descent");
 {
-  const { mosBoxes, mosInfo, edoGenerators, stepSizes, METALLIC_MEANS, generatorForRatio } = await import("../src/lib/mosTree.ts");
+  const { mosBoxes, mosInfo, edoGenerators, stepSizes, METALLIC_MEANS, generatorForRatio, scaleSteps, hardness } = await import("../src/lib/mosTree.ts");
   const { Tuning: XtTuning, Mos: XtMos } = await import("../src/lib/xentonal/index.ts");
   const D = 10, boxes = mosBoxes(D);
   ok([1, 2, 5, 10].every((d) => boxes.filter((b) => b.depth === d).length === 2 ** d) &&
@@ -1823,6 +1823,31 @@ section("23. MOS tree: every depth's boxes agree with Xentonal's descent");
       }
     }
     ok(metalBad === 0, `${metalN} metallic generators to depth 8 lie inside their boxes with L/s the mean`, String(metalBad));
+    // The step bar: the chain of the generator as given, up from the reference; its steps the sizes Xentonal gives.
+    const word = (st) => st.map((x) => (x.large ? "L" : "s")).join("");
+    ok(word(scaleSteps(1200, 700, 7)) === "LLLsLLs" && word(scaleSteps(1200, 500, 7)) === "sLLsLLL" &&
+       word(scaleSteps(1200, 700, 5)) === "ssLsL" && word(scaleSteps(1200, 700, 12)) === "ssssssssssss" &&
+       scaleSteps(1200, 700, 1).length === 1,
+       "the step bar stacks the generator as given from the reference: a fifth Lydian, a fourth Locrian; equal steps all small");
+    ok(hardness(diatonic, 4 / 7) === 0 && hardness(diatonic, 3 / 5) === 1 && Math.abs(hardness(diatonic, 7 / 12) - 5 / 12) < 1e-12,
+       "5L 2s is soft (0) at 4\\7, hard (1) at 3\\5, and 5/12 of the way at 7\\12", String(hardness(diatonic, 7 / 12)));
+    {
+      const lower = mosBoxes(4).find((b) => b.large === 5 && b.small === 2 && b.lo < 0.5);
+      ok(hardness(lower, 3 / 7) === 0 && hardness(lower, 2 / 5) === 1, "…and the same either side of the period's middle (3\\7 soft, 2\\5 hard)");
+    }
+    let barBad = 0, barN = 0;
+    for (const cents of [520.3, 640, 696.578, 705, 711.7, 1010]) {
+      const t = XtTuning.fromCents(1200, cents);
+      for (let d = 1; d <= 9; d++) {
+        const m = XtMos.fromTuning(t, d), sig = m?.signature;
+        if (!sig) continue;
+        const st = scaleSteps(1200, cents, m.notes);
+        const L = m.sigma > 0 ? m.stepX.cents(t) : m.stepY.cents(t), sm = m.sigma > 0 ? m.stepY.cents(t) : m.stepX.cents(t);
+        barN++;
+        if (st.filter((x) => x.large).length !== sig.large || st.some((x) => Math.abs(x.cents - (x.large ? L : sm)) > 0.01)) barBad++; // Xentonal holds the generator as float32
+      }
+    }
+    ok(barBad === 0 && barN > 40, `the step bar has Xentonal's step counts and sizes in ${barN} scales`, String(barBad));
     const all = edoGenerators(0, 1, 350);
     ok(all.length === 37329 && all.every((g) => g.steps > 0 && g.steps < g.edo) &&
        new Set(all.map((g) => g.steps / g.edo)).size === all.length,

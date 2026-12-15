@@ -25,6 +25,7 @@
     activePreset, updatePitchGenerator,
   } from "../lib/presets.svelte";
   import GeneratorRuler from "./GeneratorRuler.svelte";
+  import ScaleBar from "./ScaleBar.svelte";
 
   // The tunings worth a button of their own, from the narrowest fifth to the
   // widest.
@@ -329,6 +330,13 @@
       </select>
     </label>
   </div>
+
+  {#if scale}
+    <!-- Lined up with the ruler's period: its left margin holds the depth numbers. -->
+    <div class="mt-3">
+      <ScaleBar {period} {generator} notes={scale.notes} depth={depth ?? 0} left={26} right={10} />
+    </div>
+  {/if}
 
   <div class="mt-3">
     <GeneratorRuler value={generator} max={period} depths={MOS_DEPTHS} {depth}

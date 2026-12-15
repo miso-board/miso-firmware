@@ -27,6 +27,7 @@
     edoGenerators, generatorForRatio, METALLIC_MEANS, mosBoxes, mosInfo, signatureOf, stepSizes, type MosBox,
   } from "../lib/mosTree";
   import { justRatios } from "../lib/ratios";
+  import { boxFill, boxStroke, boxText, hueOfLarge, isLightTheme, onThemeChange } from "../lib/mosColours";
 
   interface Props {
     /** The generator, in cents. */
@@ -216,8 +217,7 @@
 
   // Box colours by how many large steps: the 1L scales down the edges in one
   // colour, the 2L in another, and so on.
-  const HUES = [212, 350, 150, 32, 268, 320, 176, 52, 0, 240];
-  const hueOf = (b: MosBox) => HUES[(b.large - 1) % HUES.length];
+  const hueOf = (b: MosBox) => hueOfLarge(b.large);
 
   function draw() {
     const ctx = canvas?.getContext("2d");
@@ -236,7 +236,7 @@
     const dim = token("--text-dim");
     const text = token("--text");
     const marker = token("--crit");
-    const light = window.matchMedia("(prefers-color-scheme: light)").matches;
+    const light = isLightTheme();
 
     // The ruler body.
     ctx.fillStyle = token("--panel-2");
@@ -433,10 +433,10 @@
       drawn.push({ box: b, x0, x1, y });
       ctx.globalAlpha = selected && !same(b, selected) ? FADED : 1;
       const h = hueOf(b);
-      ctx.fillStyle = light ? `hsl(${h} 48% 66%)` : `hsl(${h} 40% 34%)`;
+      ctx.fillStyle = boxFill(h, light);
       ctx.fillRect(x0, y, x1 - x0, ROW_H);
       if (x1 - x0 >= 3) {
-        ctx.strokeStyle = light ? `hsl(${h} 45% 42%)` : `hsl(${h} 50% 58%)`;
+        ctx.strokeStyle = boxStroke(h, light);
         ctx.lineWidth = 1;
         ctx.strokeRect(Math.round(x0) + 0.5, y + 0.5, Math.max(0, Math.round(x1) - Math.round(x0) - 1), ROW_H - 1);
       }
@@ -475,7 +475,7 @@
     const full = name ? `${sig} (${name})` : sig;
     const range = `${fmt(b.lo * max, rangeStep)}–${fmt(b.hi * max, rangeStep)}`;
     const cx = (vx0 + vx1) / 2;
-    ctx.fillStyle = light ? "#11161c" : "#f2f4f7";
+    ctx.fillStyle = boxText(light);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const fits = (s: string, px: number, weight = "") => {
@@ -520,16 +520,14 @@
     const ro = new ResizeObserver(() => (width = canvas.clientWidth));
     ro.observe(canvas);
     width = canvas.clientWidth;
-    const scheme = window.matchMedia("(prefers-color-scheme: light)");
-    const onScheme = () => themeTick++;
-    scheme.addEventListener("change", onScheme);
+    const stopTheme = onThemeChange(() => themeTick++);
     // The label font may arrive after the first paint.
     void document.fonts?.ready.then(() => themeTick++);
     // Not passive: the wheel zooms the ruler, not the page.
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       ro.disconnect();
-      scheme.removeEventListener("change", onScheme);
+      stopTheme();
       canvas.removeEventListener("wheel", onWheel);
     };
   });

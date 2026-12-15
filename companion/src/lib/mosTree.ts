@@ -132,3 +132,39 @@ export function generatorForRatio(box: MosBox, ratio: number): number {
   const { a, b, c, d } = box.m;
   return box.next === "R" ? (a * ratio + b) / (c * ratio + d) : (a + b * ratio) / (c + d * ratio);
 }
+
+/** One step of a scale: its width in cents, and whether it is a large one. */
+export interface ScaleStep {
+  cents: number;
+  large: boolean;
+}
+
+/**
+ * The steps of the `notes`-note scale a generator of `generator` cents makes
+ * in a period of `period`, from the reference up: the notes are the chain 0,
+ * g, 2g, … (notes − 1)·g, each taken within the period, with g as given (a
+ * fifth gives LLLsLLs, a fourth sLLsLLL). Where every step is the same size,
+ * none is large.
+ */
+export function scaleSteps(period: number, generator: number, notes: number): ScaleStep[] {
+  if (!(period > 0) || !(notes >= 1)) return [];
+  const d: number[] = [];
+  for (let k = 0; k < notes; k++) d.push(((k * generator) % period + period) % period);
+  d.sort((a, b) => a - b);
+  const widths = d.map((v, i) => (i + 1 < d.length ? d[i + 1] : period) - v);
+  const lo = Math.min(...widths), hi = Math.max(...widths);
+  const tol = 1e-6 * period;
+  return widths.map((cents) => ({ cents, large: hi - lo > tol && cents > (lo + hi) / 2 }));
+}
+
+/**
+ * How hard a box's scale is at a generator (a fraction of the period): 0 at
+ * its equal-stepped end, where L = s, rising evenly with the generator to 1 at
+ * its other end, where the small step is gone.
+ */
+export function hardness(box: MosBox, f: number): number {
+  const soft = generatorForRatio(box, 1);
+  const hard = box.next === "R" ? box.m.a / box.m.c : box.m.b / box.m.d;
+  const t = (f - soft) / (hard - soft);
+  return Math.min(1, Math.max(0, t));
+}
