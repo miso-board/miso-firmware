@@ -1811,6 +1811,16 @@ section("23. MOS tree: every depth's boxes agree with Xentonal's descent");
        "up to 350, every generator inside the period appears exactly once", String(all.length));
   }
   {
+    // Just ratios a selected box can mark: p/q in lowest terms, p and q to 15, inside the period, simplest first.
+    const { justRatios } = await import("../src/lib/ratios.ts");
+    const r = justRatios(1200);
+    ok(r.length === 35 && r.slice(0, 4).map((x) => `${x.p}/${x.q}`).join(" ") === "3/2 4/3 5/3 5/4" &&
+       r.every((x) => x.cents > 0 && x.cents < 1200 && x.p <= 15 && x.q <= 15) && Math.abs(r[0].cents - 701.955) < 0.001,
+       "35 just ratios inside the octave, 3/2 (701.955¢) first", r.slice(0, 6).map((x) => `${x.p}/${x.q}`).join(" "));
+    ok(justRatios(1901.955).some((x) => x.p === 5 && x.q === 2) && !justRatios(1901.955).some((x) => x.p === 3 && x.q === 1),
+       "…and on 3/1, those under it: 5/2 but not 3/1 itself");
+  }
+  {
     const narrow = mosBoxes(10, 0.58, 0.59, 0.001), key = (b) => `${b.depth} ${b.lo} ${b.hi}`;
     const got = new Set(narrow.map(key));
     const wanted = boxes.filter((b) => b.hi > 0.58 && b.lo < 0.59 && b.hi - b.lo >= 0.002);

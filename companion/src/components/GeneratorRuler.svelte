@@ -24,6 +24,7 @@
 
   import { onMount, untrack } from "svelte";
   import { edoGenerators, mosBoxes, mosInfo, signatureOf, stepSizes, type MosBox } from "../lib/mosTree";
+  import { justRatios } from "../lib/ratios";
 
   interface Props {
     /** The generator, in cents. */
@@ -85,9 +86,26 @@
   let overGap = $state(false); // the pointer is over the gap, where a click lets go
   // The largest EDO whose generators are marked in a selected scale's box.
   let maxEdo = $state(MAX_EDO_DEFAULT);
-  // The EDO markers as last drawn, for clicking; and whether one is under the pointer.
-  let drawnEdos: { steps: number; edo: number; x: number; left: number; w: number; label: string; ratio: string }[] = [];
-  let overEdo = $state(false);
+  // Which markers a selected scale's box shows: EDO generators or just ratios.
+  let markerKind = $state<"edo" | "ratio">("edo");
+  // The just ratios inside the period, simplest first.
+  const ratios = $derived(justRatios(max));
+  // The markers as last drawn, for clicking; and whether one is under the pointer.
+  let drawnMarks: { x: number; left: number; w: number; label: string; sub: string; pick: () => void }[] = [];
+  let overMark = $state(false);
+
+  /**
+   * A box's large step over its small one at a generator of `cents`, to two
+   * places: the steps x = d·g − b·p and y = a·p − c·g, as for an EDO's.
+   */
+  function stepRatio(b: MosBox, cents: number): string {
+    const { a, b: bb, c, d } = b.m;
+    const x = d * cents - bb * max, y = a * max - c * cents;
+    const [large, small] = b.next === "R" ? [x, y] : [y, x];
+    if (small <= 1e-9) return "1:0";
+    const r = large / small;
+    return Math.abs(r - Math.round(r)) < 0.005 ? `${Math.round(r)}:1` : `${r.toFixed(2)}:1`;
+  }
   // The pending frames of the view's glide and the gap's (below), if running.
   const viewGlide = { id: 0 }, gapGlide = { id: 0 };
   // The boxes as last drawn, for finding the one under the pointer.
@@ -277,52 +295,70 @@
       taken = left + w + GAP;
     }
 
-    // EDO generators, k\n, inside the selected scale's box: a tick up from
-    // the bottom edge and a label underneath, in the accent colour, and under
-    // that the scale's step sizes there, L:s (2:1 for 7\12 in 5L 2s). Where
-    // two would overlap, the smaller EDO keeps its place and the other is
-    // left out.
-    drawnEdos = [];
-    if (selected) {
-      const accent = token("--accent");
+    // Inside the selected scale's box, markers for either EDO generators,
+    // k\n, in the accent colour, or just ratios, p/q with p and q up to 15, in
+    // green: a tick up from the bottom edge and a label underneath, and under
+    // that the scale's step sizes there, L:s (2:1 for 7\12 in 5L 2s; for a
+    // ratio, rarely whole, to two places). Where two would overlap, the
+    // smaller EDO or the simpler ratio keeps its place and the other is left out.
+    // Ratios show with no scale selected too, across the whole view, without
+    // step sizes.
+    drawnMarks = [];
+    if (selected || (markerKind === "ratio" && depths > 0)) {
+      const sel = selected;
       ctx.font = `10px ${MONO}`;
       const charW = ctx.measureText("0").width;
       const right = LEFT + plotW();
       const taken = new Uint8Array(Math.ceil(width) + 1);
-      const free = (l: number, r: number) => {
-        for (let x = Math.max(0, Math.floor(l)); x <= Math.min(width, Math.ceil(r)); x++) if (taken[x]) return false;
-        return true;
-      };
-      const from = Math.max(selected.lo, view.lo / max), to = Math.min(selected.hi, view.hi / max);
-      for (const e of from <= to ? edoGenerators(from, to, maxEdo) : []) {
-        const x = xOf((e.steps / e.edo) * max);
+      const from = Math.max(sel ? sel.lo : 0, view.lo / max), to = Math.min(sel ? sel.hi : 1, view.hi / max);
+      const eps = 1e-9;
+      const candidates: { cents: number; label: string; sub: string; pick: () => void }[] =
+        from > to ? []
+        : markerKind === "edo" && sel
+          ? edoGenerators(from, to, maxEdo).map((e) => {
+              const sizes = stepSizes(sel, e);
+              return {
+                cents: (e.steps / e.edo) * max,
+                label: `${e.steps}\\${e.edo}`,
+                sub: `${sizes.large}:${sizes.small}`,
+                pick: () => onedo?.(e.steps, e.edo),
+              };
+            })
+          : ratios
+              .filter((r) => r.cents >= from * max - eps && r.cents <= to * max + eps)
+              .map((r) => ({
+                cents: r.cents,
+                label: `${r.p}/${r.q}`,
+                sub: sel ? stepRatio(sel, r.cents) : "",
+                pick: () => onchange(r.cents),
+              }));
+      for (const c of candidates) {
+        const x = xOf(c.cents);
         if (x < LEFT || x > right) continue;
-        const label = `${e.steps}\\${e.edo}`;
-        const sizes = stepSizes(selected, e);
-        const ratio = `${sizes.large}:${sizes.small}`;
-        const w = Math.max(label.length, ratio.length) * charW;
+        const w = Math.max(c.label.length, c.sub.length) * charW;
         const left = Math.min(Math.max(x - w / 2, 0), width - w);
-        if (!free(left - 3, left + w + 3)) continue;
-        taken.fill(1, Math.max(0, Math.floor(left - 3)), Math.min(taken.length, Math.ceil(left + w + 3)));
-        drawnEdos.push({ ...e, x, left, w, label, ratio });
+        const l = Math.max(0, Math.floor(left - 3)), r = Math.min(taken.length - 1, Math.ceil(left + w + 3));
+        if (taken.subarray(l, r + 1).some((v) => v)) continue;
+        taken.fill(1, l, r + 1);
+        drawnMarks.push({ x, left, w, label: c.label, sub: c.sub, pick: c.pick });
       }
-      ctx.strokeStyle = accent;
-      ctx.fillStyle = accent;
+      const colour = token(markerKind === "edo" ? "--accent" : "--good");
+      ctx.strokeStyle = colour;
+      ctx.fillStyle = colour;
       ctx.lineWidth = 1.5;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "alphabetic";
       ctx.textAlign = "center";
-      for (const m of drawnEdos) {
+      ctx.textBaseline = "alphabetic";
+      for (const m of drawnMarks) {
         ctx.beginPath();
         ctx.moveTo(m.x, RULER_BOTTOM);
         ctx.lineTo(m.x, RULER_BOTTOM - bodyH * 0.3);
         ctx.stroke();
         ctx.fillText(m.label, m.left + m.w / 2, RULER_BOTTOM + 12);
       }
-      // The ratios sit in the gap, so they come in as it opens.
+      // The step sizes sit in the gap, so they come in as it opens.
       ctx.fillStyle = dim;
       ctx.globalAlpha = Math.max(0, Math.min(1, (gap - (RATIO_Y - MARKS_H)) / (SELECTED_GAP - (RATIO_Y - MARKS_H))));
-      for (const m of drawnEdos) ctx.fillText(m.ratio, m.left + m.w / 2, RULER_BOTTOM + RATIO_Y);
+      for (const m of drawnMarks) ctx.fillText(m.sub, m.left + m.w / 2, RULER_BOTTOM + RATIO_Y);
       ctx.globalAlpha = 1;
       ctx.textAlign = "left";
       ctx.lineWidth = 1;
@@ -449,6 +485,7 @@
     void value;
     void max;
     void maxEdo;
+    void markerKind;
     void width;
     void themeTick;
     void depths;
@@ -602,11 +639,13 @@
     zoom(Math.exp(dy * 0.002), centsOfX(x));
   }
 
-  /** The EDO marker whose label or tick is at a point, if any. */
-  function edoAt(x: number, y: number) {
-    if (y >= RULER_BOTTOM && y < RULER_BOTTOM + RATIO_Y + 4) return drawnEdos.find((m) => x >= m.left - 2 && x <= m.left + m.w + 2) ?? null;
+  /** The marker whose labels or tick are at a point, if any. */
+  function markAt(x: number, y: number) {
+    // The step sizes' line is only there in the gap a selection opens.
+    const bottom = RULER_BOTTOM + (selected ? RATIO_Y + 4 : MARKS_H);
+    if (y >= RULER_BOTTOM && y < bottom) return drawnMarks.find((m) => x >= m.left - 2 && x <= m.left + m.w + 2) ?? null;
     const bodyH = RULER_BOTTOM - RULER_TOP;
-    if (y >= RULER_BOTTOM - bodyH * 0.3 && y < RULER_BOTTOM) return drawnEdos.find((m) => Math.abs(x - m.x) <= 3) ?? null;
+    if (y >= RULER_BOTTOM - bodyH * 0.3 && y < RULER_BOTTOM) return drawnMarks.find((m) => Math.abs(x - m.x) <= 3) ?? null;
     return null;
   }
 
@@ -623,9 +662,9 @@
     if (e.button !== 0) return;
     // The gap opened over the rows: a click there lets go of the scale and
     // goes back to the whole period.
-    const marker = edoAt(localX(e.clientX), localY(e.clientY));
-    if (marker) {
-      onedo?.(marker.steps, marker.edo);
+    const mark = markAt(localX(e.clientX), localY(e.clientY));
+    if (mark) {
+      mark.pick();
       return;
     }
     if (inGap(localY(e.clientY))) {
@@ -655,7 +694,7 @@
       return;
     }
     overGap = inGap(localY(e.clientY));
-    overEdo = edoAt(localX(e.clientX), localY(e.clientY)) !== null;
+    overMark = markAt(localX(e.clientX), localY(e.clientY)) !== null;
     const b = boxAt(localX(e.clientX), localY(e.clientY));
     if (b === hovered || (b && hovered && same(b, hovered))) return;
     hovered = b;
@@ -671,7 +710,7 @@
   function onLeave() {
     if (!dragging) hovered = null;
     overGap = false;
-    overEdo = false;
+    overMark = false;
   }
 
   // Arrow keys: a tenth of a cent, or a whole cent with Shift. + and − zoom
@@ -702,7 +741,7 @@
 <canvas
   bind:this={canvas}
   class="block w-full select-none"
-  style="height: {HEIGHT}px; touch-action: none; cursor: {dragging ? 'ew-resize' : hovered || overGap || overEdo ? 'pointer' : 'crosshair'}"
+  style="height: {HEIGHT}px; touch-action: none; cursor: {dragging ? 'ew-resize' : hovered || overGap || overMark ? 'pointer' : 'crosshair'}"
   role="slider"
   tabindex="0"
   aria-label="Generator in cents"
@@ -720,11 +759,25 @@
 <div class="mt-1 flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-xs" style="color: var(--text-dim)">
   <span>Scroll to zoom about the pointer, sideways to pan.</span>
   {#if depths > 0}
-    <label class="flex items-center gap-1.5" title="EDO generators are marked inside a selected scale, up to this many divisions of the period">
-      EDOs to
-      <input type="range" min="5" max="350" step="1" bind:value={maxEdo} aria-label="Largest EDO marked" style="width: 110px" />
-      <span class="mono" style="min-width: 3ch">{maxEdo}</span>
-    </label>
+    <div class="flex items-center gap-1" role="group" aria-label="Markers in a selected scale">
+      Mark
+      {#each [["edo", "EDOs", "EDO generators, k\\n of the period"], ["ratio", "Ratios", "Just ratios, p/q with p and q up to 15"]] as const as [kind, name, tip]}
+        <button
+          class="btn text-xs"
+          style="padding: 1px 8px; {markerKind === kind ? 'border-color: var(--accent); color: var(--accent)' : ''}"
+          aria-pressed={markerKind === kind}
+          title={tip}
+          onclick={() => (markerKind = kind)}
+        >{name}</button>
+      {/each}
+    </div>
+    {#if markerKind === "edo"}
+      <label class="flex items-center gap-1.5" title="EDO generators are marked inside a selected scale, up to this many divisions of the period">
+        to
+        <input type="range" min="5" max="350" step="1" bind:value={maxEdo} aria-label="Largest EDO marked" style="width: 110px" />
+        <span class="mono" style="min-width: 3ch">{maxEdo}</span>
+      </label>
+    {/if}
   {/if}
   {#if zoomed}
     <span class="mono">{view.lo.toFixed(2)}¢ to {view.hi.toFixed(2)}¢</span>
