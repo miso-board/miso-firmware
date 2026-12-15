@@ -107,3 +107,28 @@ export function stepSizes(box: MosBox, g: EdoGenerator): { large: number; small:
   const x = d * g.steps - b * g.edo, y = a * g.edo - c * g.steps;
   return box.next === "R" ? { large: x, small: y } : { large: y, small: x };
 }
+
+/** A metallic mean: the root of r² = n·r + 1 above 1, (n + √(n² + 4))/2. */
+export interface MetallicMean {
+  name: "gold" | "silver" | "bronze";
+  symbol: string;
+  value: number;
+}
+
+export const METALLIC_MEANS: readonly MetallicMean[] = [1, 2, 3].map((n, i) => ({
+  name: (["gold", "silver", "bronze"] as const)[i],
+  symbol: ["φ", "σ", "β"][i],
+  value: (n + Math.sqrt(n * n + 4)) / 2,
+}));
+
+/**
+ * The generator, as a fraction of the period, at which a box's large step is
+ * `ratio` times its small one. With M = [a b; c d], the generator is a·x + b·y
+ * and the period c·x + d·y; put x = r·y where x is the large step (y = r·x
+ * where y is) and the step size cancels: (a·r + b)/(c·r + d), or
+ * (a + b·r)/(c + d·r). For 5L 2s and the golden mean, (3φ + 1)/(5φ + 2).
+ */
+export function generatorForRatio(box: MosBox, ratio: number): number {
+  const { a, b, c, d } = box.m;
+  return box.next === "R" ? (a * ratio + b) / (c * ratio + d) : (a + b * ratio) / (c + d * ratio);
+}

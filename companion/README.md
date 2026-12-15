@@ -339,11 +339,11 @@ box in full.
   period and closes the gap. Escape lets go and closes the gap but keeps the
   zoom.
 
-Under the ruler go markers of either EDO generators or just ratios: **Mark
-EDOs / Ratios** chooses which. Each is a tick up from the ruler's bottom edge
-with labels beneath. While a scale is selected they mark only inside its box;
-with none selected, EDOs are not marked at all but ratios are, across the
-whole period.
+Under the ruler go markers of EDO generators, just ratios or metallic means:
+**Mark EDOs / Ratios / Metallic** chooses which. Each is a tick up from the
+ruler's bottom edge with labels beneath. While a scale is selected they mark
+only inside its box; with none selected, EDOs and metallic means are not
+marked at all but ratios are, across the whole period.
 
 **EDOs.** The ruler marks the EDO generators inside the box,
 ends included, as k\n: k steps of n equal divisions of the period (18\31 in
@@ -361,6 +361,16 @@ small step gone). Clicking one sets the generator to exactly that,
 With a box selected, under each is L:s at that generator, rarely
 a whole ratio, so to two places: 2.26:1 for 3/2 in 5L 2s. Clicking one sets the
 generator to its width in cents (3/2, 701.955¢).
+
+**Metallic.** The generators at which the box's large step is a metallic mean
+times its small one: the golden φ = (1+√5)/2 in gold, the silver σ = 1+√2 in
+silver and the bronze β = (3+√13)/2 in bronze (`METALLIC_MEANS`). With the
+box's node M = [a b; c d], the generator is a·x + b·y and the period c·x + d·y;
+setting the large step to r times the small, the step size cancels, giving
+(a·r + b)/(c·r + d) of the period where step x is large and (a + b·r)/(c + d·r)
+where y is (`generatorForRatio`). For 5L 2s that is 1200·(3φ+1)/(5φ+2) =
+696.214¢, then 702.944¢ silver and 707.037¢ bronze. Under each is its L:s.
+Clicking one sets the generator there, in cents.
 
 ### Layouts
 
@@ -496,7 +506,7 @@ languages and a wire format:
 | Command | What it proves |
 |---------|----------------|
 | `npm run check` | `svelte-check`: types across the app |
-| `npm run check:tuning` | that Xentonal says what meantonal, an independent speller, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation (every period at every depth to 8 laid out and sent, the scale each depth names, old presets' tunings read in), the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping, Scala files, layouts across tunings and depths (which step each key plays, Wicki-Hayden's tie, names agreeing with sounds, custom layouts, including finer and smaller lattices), note names (every key in the diatonic as meantonal spells it, every name in eight scales reading back to its pitch, one pitch named in several scales, concert pitch named in any scale), colours in any scale (rows as chroma levels either way the chain runs, piano runs, wrapping in rows of any size, landmarks on any letter) and the naming depth (the diatonic found at any depth played, pentatonic and chromatic keys spelled as meantonal spells them, depths asked for, and colours and frames unchanged by any of it) and presets (format 2 read back exactly, format 1's names, tunings and landmarks converted, custom layouts stored as intervals read as vectors) and the MOS tree (every depth to 10 tiling the period, the box each of 19,983 generators and depths falls in is Xentonal's scale, and the EDO generators marked in a box with their step sizes, against Xentonal's; the just ratios inside the period). 24,036 assertions |
+| `npm run check:tuning` | that Xentonal says what meantonal, an independent speller, means. Every key's pitch against the plain meantone formula in float64 from meantonal's own spelling of the key — nine tunings × three layouts × three rotations × a four-board grid, within 0.005¢ — plus the golden 31-EDO regression, the anchor convention, the `X` and `Y` frames field by field, validation (every period at every depth to 8 laid out and sent, the scale each depth names, old presets' tunings read in), the 12-TET self-check (every bend exactly 8192), colour schemes, rotation, wrapping, Scala files, layouts across tunings and depths (which step each key plays, Wicki-Hayden's tie, names agreeing with sounds, custom layouts, including finer and smaller lattices), note names (every key in the diatonic as meantonal spells it, every name in eight scales reading back to its pitch, one pitch named in several scales, concert pitch named in any scale), colours in any scale (rows as chroma levels either way the chain runs, piano runs, wrapping in rows of any size, landmarks on any letter) and the naming depth (the diatonic found at any depth played, pentatonic and chromatic keys spelled as meantonal spells them, depths asked for, and colours and frames unchanged by any of it) and presets (format 2 read back exactly, format 1's names, tunings and landmarks converted, custom layouts stored as intervals read as vectors) and the MOS tree (every depth to 10 tiling the period, the box each of 19,983 generators and depths falls in is Xentonal's scale, and the EDO generators marked in a box with their step sizes, against Xentonal's; the just ratios inside the period; and the metallic generators of every box to depth 8 inside it, with L/s the mean). 24,039 assertions |
 | `npm run check:firmware` | compiles `../Core/Src/xtmap.c` and `xentonal.h` **untouched** into a host program, feeds it the app's own `X` and `Y` frames — every offered EDO and historical meantones, meantone at other depths, and tunings on 3/1, 5/1, 8/1, 1\2 and 1\7 of the octave; three layouts and four custom ones (one playing pitches between the scale's, one with its step vectors in line), six rotations, three anchors and concert pitches, two bend ranges, ten colour schemes with landmarks on letters up to the mask's 32nd — and requires every key to agree **bit for bit**: the float32 cents, the note, the bend and the colour. 5,827,500 keys of pitch and 10,479,140 of colour, plus the board's built-in defaults byte for byte against the app's default preset |
 | `npm run check:scala` | extracts `mapped_for_xy` and its helpers **verbatim** from `../Core/Src/main.c`, compiles them with clang, and checks every key of a four-board grid gets the channel and note the app expects over EDOs 7 to 72, three layouts and a custom one that plays pitches between the EDO's, six rotations and two anchors — 53,568 keys — plus four validation cases |
 

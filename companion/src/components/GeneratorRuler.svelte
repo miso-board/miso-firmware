@@ -23,7 +23,9 @@
   // `value` it is given and reports changes through `onchange`.
 
   import { onMount, untrack } from "svelte";
-  import { edoGenerators, mosBoxes, mosInfo, signatureOf, stepSizes, type MosBox } from "../lib/mosTree";
+  import {
+    edoGenerators, generatorForRatio, METALLIC_MEANS, mosBoxes, mosInfo, signatureOf, stepSizes, type MosBox,
+  } from "../lib/mosTree";
   import { justRatios } from "../lib/ratios";
 
   interface Props {
@@ -87,11 +89,17 @@
   // The largest EDO whose generators are marked in a selected scale's box.
   let maxEdo = $state(MAX_EDO_DEFAULT);
   // Which markers a selected scale's box shows: EDO generators or just ratios.
-  let markerKind = $state<"edo" | "ratio">("edo");
+  let markerKind = $state<"edo" | "ratio" | "metal">("edo");
+  // The metallic means' marker colours, for a dark panel and a light one.
+  const METAL_COLOUR: Record<string, [string, string]> = {
+    gold: ["#e3b94b", "#a47a12"],
+    silver: ["#c9d0d8", "#737c86"],
+    bronze: ["#d08a4c", "#985624"],
+  };
   // The just ratios inside the period, simplest first.
   const ratios = $derived(justRatios(max));
   // The markers as last drawn, for clicking; and whether one is under the pointer.
-  let drawnMarks: { x: number; left: number; w: number; label: string; sub: string; pick: () => void }[] = [];
+  let drawnMarks: { x: number; left: number; w: number; label: string; sub: string; pick: () => void; colour?: string }[] = [];
   let overMark = $state(false);
 
   /**
@@ -295,9 +303,10 @@
       taken = left + w + GAP;
     }
 
-    // Inside the selected scale's box, markers for either EDO generators,
-    // k\n, in the accent colour, or just ratios, p/q with p and q up to 15, in
-    // green: a tick up from the bottom edge and a label underneath, and under
+    // Inside the selected scale's box, markers for EDO generators, k\n, in
+    // the accent colour; just ratios, p/q with p and q up to 15, in green; or
+    // the generators whose large step is a metallic mean times the small, φ
+    // in gold, σ in silver and β in bronze: a tick up from the bottom edge and a label underneath, and under
     // that the scale's step sizes there, L:s (2:1 for 7\12 in 5L 2s; for a
     // ratio, rarely whole, to two places). Where two would overlap, the
     // smaller EDO or the simpler ratio keeps its place and the other is left out.
@@ -312,8 +321,19 @@
       const taken = new Uint8Array(Math.ceil(width) + 1);
       const from = Math.max(sel ? sel.lo : 0, view.lo / max), to = Math.min(sel ? sel.hi : 1, view.hi / max);
       const eps = 1e-9;
-      const candidates: { cents: number; label: string; sub: string; pick: () => void }[] =
+      const candidates: { cents: number; label: string; sub: string; pick: () => void; colour?: string }[] =
         from > to ? []
+        : markerKind === "metal"
+          ? (sel ? METALLIC_MEANS : []).map((mean) => {
+              const cents = generatorForRatio(sel!, mean.value) * max;
+              return {
+                cents,
+                label: mean.symbol,
+                sub: `${mean.value.toFixed(3)}:1`,
+                pick: () => onchange(cents),
+                colour: METAL_COLOUR[mean.name][light ? 1 : 0],
+              };
+            }).filter((m) => m.cents >= from * max && m.cents <= to * max)
         : markerKind === "edo" && sel
           ? edoGenerators(from, to, maxEdo).map((e) => {
               const sizes = stepSizes(sel, e);
@@ -340,15 +360,15 @@
         const l = Math.max(0, Math.floor(left - 3)), r = Math.min(taken.length - 1, Math.ceil(left + w + 3));
         if (taken.subarray(l, r + 1).some((v) => v)) continue;
         taken.fill(1, l, r + 1);
-        drawnMarks.push({ x, left, w, label: c.label, sub: c.sub, pick: c.pick });
+        drawnMarks.push({ x, left, w, label: c.label, sub: c.sub, pick: c.pick, colour: c.colour });
       }
       const colour = token(markerKind === "edo" ? "--accent" : "--good");
-      ctx.strokeStyle = colour;
-      ctx.fillStyle = colour;
       ctx.lineWidth = 1.5;
       ctx.textAlign = "center";
       ctx.textBaseline = "alphabetic";
       for (const m of drawnMarks) {
+        ctx.strokeStyle = m.colour ?? colour;
+        ctx.fillStyle = m.colour ?? colour;
         ctx.beginPath();
         ctx.moveTo(m.x, RULER_BOTTOM);
         ctx.lineTo(m.x, RULER_BOTTOM - bodyH * 0.3);
@@ -761,7 +781,11 @@
   {#if depths > 0}
     <div class="flex items-center gap-1" role="group" aria-label="Markers in a selected scale">
       Mark
-      {#each [["edo", "EDOs", "EDO generators, k\\n of the period"], ["ratio", "Ratios", "Just ratios, p/q with p and q up to 15"]] as const as [kind, name, tip]}
+      {#each [
+        ["edo", "EDOs", "EDO generators, k\\n of the period"],
+        ["ratio", "Ratios", "Just ratios, p/q with p and q up to 15"],
+        ["metal", "Metallic", "Where the large step is the golden (φ), silver (σ) or bronze (β) mean times the small"],
+      ] as const as [kind, name, tip]}
         <button
           class="btn text-xs"
           style="padding: 1px 8px; {markerKind === kind ? 'border-color: var(--accent); color: var(--accent)' : ''}"

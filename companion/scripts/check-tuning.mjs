@@ -1754,7 +1754,7 @@ section("22. presets: notes stored as pitches; format 1 read and converted");
 
 section("23. MOS tree: every depth's boxes agree with Xentonal's descent");
 {
-  const { mosBoxes, mosInfo, edoGenerators, stepSizes } = await import("../src/lib/mosTree.ts");
+  const { mosBoxes, mosInfo, edoGenerators, stepSizes, METALLIC_MEANS, generatorForRatio } = await import("../src/lib/mosTree.ts");
   const { Tuning: XtTuning, Mos: XtMos } = await import("../src/lib/xentonal/index.ts");
   const D = 10, boxes = mosBoxes(D);
   ok([1, 2, 5, 10].every((d) => boxes.filter((b) => b.depth === d).length === 2 ** d) &&
@@ -1805,6 +1805,24 @@ section("23. MOS tree: every depth's boxes agree with Xentonal's descent");
       }
     }
     ok(bad === 0 && n > 1000, `${n} EDO generators inside boxes to depth 6 have the step sizes Xentonal gives`, String(bad));
+    // Metallic means: the generator where L/s is φ, σ or β, inside every box, giving that ratio back.
+    const [phi, sigma, beta] = METALLIC_MEANS.map((m) => m.value);
+    ok(Math.abs(phi - (1 + Math.sqrt(5)) / 2) < 1e-15 && Math.abs(sigma - (1 + Math.SQRT2)) < 1e-15 && Math.abs(beta - (3 + Math.sqrt(13)) / 2) < 1e-15,
+       "the gold, silver and bronze means are (1+√5)/2, 1+√2 and (3+√13)/2");
+    ok(Math.abs(1200 * generatorForRatio(diatonic, phi) - (1200 * (3 * phi + 1)) / (5 * phi + 2)) < 1e-9,
+       "golden 5L 2s is 1200·(3φ+1)/(5φ+2)", (1200 * generatorForRatio(diatonic, phi)).toFixed(3));
+    let metalBad = 0, metalN = 0;
+    for (const b of mosBoxes(8)) {
+      const { a, b: bb, c, d } = b.m;
+      for (const r of [phi, sigma, beta]) {
+        const g = generatorForRatio(b, r);
+        const x = d * g - bb, y = a - c * g; // step sizes for a period of 1
+        const [large, small] = b.next === "R" ? [x, y] : [y, x];
+        metalN++;
+        if (!(g > b.lo && g < b.hi) || Math.abs(large / small - r) > 1e-9) metalBad++;
+      }
+    }
+    ok(metalBad === 0, `${metalN} metallic generators to depth 8 lie inside their boxes with L/s the mean`, String(metalBad));
     const all = edoGenerators(0, 1, 350);
     ok(all.length === 37329 && all.every((g) => g.steps > 0 && g.steps < g.edo) &&
        new Set(all.map((g) => g.steps / g.edo)).size === all.length,
