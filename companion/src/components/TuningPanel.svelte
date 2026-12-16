@@ -2,14 +2,16 @@
   // The tuning: a period, a generator, how deep a scale to hear it through,
   // and where concert pitch sits.
   //
-  // Two tabs set it, over the one tuning the preset holds. EDOs is where to
-  // start: a few equal divisions of the octave, each its diatonic with sharps
-  // and flats, a button apiece. MOS is everything else: the period, the
-  // generator on the ruler or in cents, the tree of scales under it, depth and
-  // names. Neither is a mode: both show and write the same tuning, so a fifth
-  // dragged onto 31-EDO's in MOS lights the 31 button in EDOs. The MOS tab's
-  // ruler and tree are only built while it is open, and cost nothing
-  // otherwise. Concert pitch is under both.
+  // Three tabs set it, over the one tuning the preset holds. Quick start is
+  // where to start: a few equal divisions of the octave, each its diatonic
+  // with sharps and flats, a button apiece. EDO starts from any equal division
+  // of the octave: the generator is one of its steps, picked on a ruler of
+  // them, and the tree under it holds only the scales its own steps make. MOS
+  // is everything else: the period, the generator on the ruler or in cents,
+  // the whole tree of scales under it. None is a mode: all show and write the
+  // same tuning, so a fifth dragged onto 31-EDO's in MOS lights the 31 button
+  // in Quick start. A tab's ruler and tree are only built while it is open,
+  // and cost nothing otherwise. Concert pitch is under all three.
   //
   // The layout is chosen separately (LayoutPicker), below this — a tuning comes
   // first, because a layout only says which interval each direction is, and the
@@ -22,8 +24,9 @@
     periodCents, periodName, pitchMapError, referenceOf, referenceError, referenceOffsetCents,
     samePeriod, scaleOf, scaleSignature, tuningError, customLayoutError, customLayoutOf,
     nameOf, C4_PITCH, A4_PITCH, noteNameError, pitchOfName, type PG, namesDepth, namesScaleOf, withNamesDepth,
-    type Period, type Tuning,
+    xtTuning, EDO_LIMIT, type Period, type Tuning,
   } from "../lib/tuning";
+  import { edoDepth, gcd } from "../lib/mosTree";
   import {
     activePreset, updatePitchGenerator,
   } from "../lib/presets.svelte";
@@ -66,15 +69,16 @@
   });
   const onAButton = $derived(matchedEdo !== null && (FEATURED_EDOS as readonly number[]).includes(matchedEdo));
 
-  // Which tab is open, remembered on this computer. EDOs until MOS is chosen.
-  const TAB_KEY = "miso-tuning-tab-v1";
-  type TuningTab = "edo" | "mos";
+  // Which tab is open, remembered on this computer. Quick start until another is chosen.
+  const TAB_KEY = "miso-tuning-tab-v2";
+  type TuningTab = "quick" | "edo" | "mos";
   let tab = $state<TuningTab>(
     (() => {
       try {
-        return localStorage.getItem(TAB_KEY) === "mos" ? "mos" : "edo";
+        const t = localStorage.getItem(TAB_KEY);
+        return t === "edo" || t === "mos" ? t : "quick";
       } catch {
-        return "edo";
+        return "quick";
       }
     })(),
   );
@@ -87,7 +91,8 @@
     }
   }
   const TABS: [TuningTab, string, string][] = [
-    ["edo", "EDOs", "A few equal divisions of the octave, each its familiar diatonic"],
+    ["quick", "Quick start", "A few equal divisions of the octave, each its familiar diatonic"],
+    ["edo", "EDO", "Any equal division of the octave, and the scales its steps make"],
     ["mos", "MOS", "Any period and generator, and the tree of scales they make"],
   ];
 
@@ -112,9 +117,74 @@
     setTuning({ period: OCTAVE, generator: { kind: "edo", steps: fifthSteps(edo), edo } });
   }
 
-  /** A generator of exactly `steps` of `edo` equal divisions of the period, as an EDO marker gives. */
-  function setEdoGenerator(steps: number, edo: number) {
-    setTuning({ generator: { kind: "edo", steps, edo } });
+  /**
+   * A generator of exactly `steps` of `edo` equal divisions of the period, as
+   * an EDO marker gives; and the depth, where a box in the tree was picked.
+   */
+  function setEdoGenerator(steps: number, edo: number, d?: number) {
+    setTuning({ generator: { kind: "edo", steps, edo }, ...(d === undefined ? {} : { depth: d }) });
+  }
+
+  // --- the EDO tab ---
+
+  // The tuning's EDO of the octave, as it was given: 14\24 stays 24 here.
+  const tuningEdo = $derived(octave && tuning.generator.kind === "edo" ? tuning.generator : null);
+  // Rows of the tree: as deep as the EDO's own scales go, up to the MOS tab's ten.
+  const edoRows = $derived(tuningEdo ? Math.max(1, edoDepth(tuningEdo.edo, MOS_DEPTHS)) : 0);
+  // Where the generator does not reach every step: it shares a factor with the EDO.
+  const edoFactor = $derived(tuningEdo ? gcd(tuningEdo.steps, tuningEdo.edo) : 1);
+
+  let edoDraft = $state("");
+  let lastEdo: number | null | undefined = undefined;
+  $effect(() => {
+    const n = tuningEdo?.edo ?? null;
+    if (n !== lastEdo) {
+      lastEdo = n;
+      edoDraft = String(n ?? 12);
+    }
+  });
+  let stepDraft = $state("");
+  $effect(() => {
+    stepDraft = tuningEdo ? String(tuningEdo.steps) : "";
+  });
+
+  /**
+   * An EDO of the octave, the generator its step nearest the one now: the
+   * nearest that keeps the scale played, where one does (31's 18\31 from
+   * 12's 7\12), else the nearest of any. On the same side of half the period
+   * as it was, so a fourth stays a fourth.
+   */
+  function chooseEdo(raw: string) {
+    const n = Math.round(Number(raw));
+    if (!Number.isFinite(n) || n < 2 || n > EDO_LIMIT) {
+      edoDraft = String(tuningEdo?.edo ?? 12);
+      return;
+    }
+    if (tuningEdo?.edo === n) return;
+    let k: number | null = null;
+    const xt = xtTuning(tuning);
+    if (xt) {
+      const near = (scale && xt.nearestInEdo(n, "mos", scale)) ?? xt.nearestInEdo(n);
+      if (near) k = generator < period / 2 ? n - near.steps : near.steps;
+    }
+    k ??= fifthSteps(n);
+    k = Math.min(n - 1, Math.max(1, k));
+    setTuning({ period: OCTAVE, generator: { kind: "edo", steps: k, edo: n } });
+  }
+
+  function stepEdo(dir: -1 | 1) {
+    const n = (tuningEdo?.edo ?? (Number(edoDraft) || 12)) + dir;
+    edoDraft = String(n);
+    chooseEdo(edoDraft);
+  }
+
+  function commitStep(raw: string) {
+    const k = Math.round(Number(raw));
+    if (!tuningEdo || !Number.isFinite(k) || k < 1 || k >= tuningEdo.edo) {
+      stepDraft = tuningEdo ? String(tuningEdo.steps) : "";
+      return;
+    }
+    setEdoGenerator(k, tuningEdo.edo);
   }
 
   /** A generator in cents, kept strictly inside the period. */
@@ -253,8 +323,68 @@
     {/each}
   </div>
 
-  {#if tab === "edo"}
-  <div id="tuning-panel-edo" role="tabpanel" aria-labelledby="tuning-tab-edo">
+  {#snippet depthField()}
+    <div class="field">
+      Depth
+      <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
+        <button
+          class="btn"
+          aria-label="Shallower: a scale with fewer notes"
+          disabled={depth === null || depth <= 0}
+          onclick={() => stepDepth(-1)}
+        >−</button>
+        <span class="mono depth" aria-live="polite">
+          {#if depth !== null && scale}
+            {depth} · {scaleSignature(scale)}
+          {:else}
+            —
+          {/if}
+        </span>
+        <button
+          class="btn"
+          aria-label="Deeper: a scale with more notes"
+          disabled={depth === null || deepest === null || depth >= deepest}
+          onclick={() => stepDepth(1)}
+        >+</button>
+      </div>
+    </div>
+  {/snippet}
+
+  {#snippet namesField()}
+    <div
+      class="field"
+      title="The scale whose letters name the notes. The diatonic, where the tuning has one, so a pentatonic or a 12-note scale is spelled C D E … with sharps and flats; otherwise the scale played. Step it to read the scale in its parent's or a child's letters. Only the names change: the colours still follow the scale played."
+    >
+      Names
+      <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
+        <button
+          class="btn"
+          aria-label="Name the notes by a scale with fewer notes"
+          disabled={names === null || names <= 0}
+          onclick={() => stepNames(-1)}
+        >−</button>
+        <span class="mono depth" aria-live="polite">
+          {#if names !== null && namesScale}
+            {names} · {scaleSignature(namesScale)}
+          {:else}
+            —
+          {/if}
+        </span>
+        <button
+          class="btn"
+          aria-label="Name the notes by a scale with more notes"
+          disabled={names === null || deepest === null || names >= deepest}
+          onclick={() => stepNames(1)}
+        >+</button>
+        {#if tuning.nameDepth !== undefined}
+          <button class="btn" title="Name the notes as the diatonic where there is one, else as the scale played" onclick={autoNames}>Auto</button>
+        {/if}
+      </div>
+    </div>
+  {/snippet}
+
+  {#if tab === "quick"}
+  <div id="tuning-panel-quick" role="tabpanel" aria-labelledby="tuning-tab-quick">
   <p class="m-0 mb-3 text-xs" style="color: var(--text-dim)">
     Pick an equal division of the octave. Each plays the familiar notes, C D E F G A B with
     sharps and flats; 12 is the tuning most music is in, and the others shade every interval a
@@ -287,6 +417,85 @@
     </p>
   {/if}
   </div>
+  {:else if tab === "edo"}
+  <div id="tuning-panel-edo" role="tabpanel" aria-labelledby="tuning-tab-edo">
+  <p class="m-0 mb-3 text-xs" style="color: var(--text-dim)">
+    Choose an equal division of the octave, then a scale in it: one of its steps as the generator,
+    on the ruler, or a scale in the tree under it, which holds only the scales this EDO's own steps
+    make. Depth chooses which of them you play.
+  </p>
+
+  <div class="mb-3 flex flex-wrap items-end gap-x-6 gap-y-3">
+    <div class="field">
+      EDO
+      <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
+        <button class="btn" aria-label="One fewer division" disabled={(tuningEdo?.edo ?? 3) <= 2} onclick={() => stepEdo(-1)}>−</button>
+        <input
+          class="btn mono"
+          style="width: 72px"
+          type="number"
+          min="2"
+          max={EDO_LIMIT}
+          step="1"
+          bind:value={edoDraft}
+          onchange={() => chooseEdo(String(edoDraft))}
+          aria-label="Equal divisions of the octave"
+        />
+        <button class="btn" aria-label="One more division" disabled={(tuningEdo?.edo ?? 0) >= EDO_LIMIT} onclick={() => stepEdo(1)}>+</button>
+      </div>
+    </div>
+
+    {#if tuningEdo}
+      <div class="field">
+        Generator
+        <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
+          <input
+            class="btn mono"
+            style="width: 72px"
+            type="number"
+            min="1"
+            max={tuningEdo.edo - 1}
+            step="1"
+            bind:value={stepDraft}
+            onchange={() => commitStep(String(stepDraft))}
+            aria-label="Generator in steps of the EDO"
+          />
+          <span class="mono" style="color: var(--text-dim)">\{tuningEdo.edo} · {generator.toFixed(3)}¢</span>
+        </div>
+      </div>
+      {@render depthField()}
+      {@render namesField()}
+    {/if}
+  </div>
+
+  {#if tuningEdo}
+    {#if edoFactor > 1}
+      <p class="note mb-3" style="border-color: var(--line); color: var(--text-dim)">
+        {tuningEdo.steps}\{tuningEdo.edo} shares a factor of {edoFactor} with {tuningEdo.edo}: stacked, it
+        reaches {tuningEdo.edo / edoFactor} of the {tuningEdo.edo} notes, the same as
+        {tuningEdo.steps / edoFactor}\{tuningEdo.edo / edoFactor}. The keys play those; the other
+        {tuningEdo.edo - tuningEdo.edo / edoFactor} lie on {edoFactor - 1 === 1 ? "another chain" : `${edoFactor - 1} other chains`}
+        like it, a step of {tuningEdo.edo} along, and reaching them is still to come.
+      </p>
+    {/if}
+    {#if scale}
+      <div class="mt-3">
+        <ScaleBar {period} {generator} notes={scale.notes} depth={depth ?? 0} left={26} right={10} />
+      </div>
+    {/if}
+    {#key tuningEdo.edo}
+      <div class="mt-3">
+        <GeneratorRuler value={generator} max={period} depths={edoRows} {depth} edo={tuningEdo.edo}
+          onchange={setGenerator} onedo={setEdoGenerator} />
+      </div>
+    {/key}
+  {:else}
+    <p class="note" style="border-color: var(--line); color: var(--text-dim)">
+      This preset's tuning, {periodName(tuning.period)} with a {generator.toFixed(3)}¢ generator, is not
+      a step of an equal division of the octave. Choose an EDO above to put it on that EDO's nearest step.
+    </p>
+  {/if}
+  </div>
   {:else}
   <div id="tuning-panel-mos" role="tabpanel" aria-labelledby="tuning-tab-mos">
   <p class="m-0 mb-3 text-xs" style="color: var(--text-dim)">
@@ -309,61 +518,8 @@
       </select>
     </label>
 
-    <div class="field">
-      Depth
-      <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
-        <button
-          class="btn"
-          aria-label="Shallower: a scale with fewer notes"
-          disabled={depth === null || depth <= 0}
-          onclick={() => stepDepth(-1)}
-        >−</button>
-        <span class="mono depth" aria-live="polite">
-          {#if depth !== null && scale}
-            {depth} · {scaleSignature(scale)}
-          {:else}
-            —
-          {/if}
-        </span>
-        <button
-          class="btn"
-          aria-label="Deeper: a scale with more notes"
-          disabled={depth === null || deepest === null || depth >= deepest}
-          onclick={() => stepDepth(1)}
-        >+</button>
-      </div>
-    </div>
-
-    <div
-      class="field"
-      title="The scale whose letters name the notes. The diatonic, where the tuning has one, so a pentatonic or a 12-note scale is spelled C D E … with sharps and flats; otherwise the scale played. Step it to read the scale in its parent's or a child's letters. Only the names change: the colours still follow the scale played."
-    >
-      Names
-      <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
-        <button
-          class="btn"
-          aria-label="Name the notes by a scale with fewer notes"
-          disabled={names === null || names <= 0}
-          onclick={() => stepNames(-1)}
-        >−</button>
-        <span class="mono depth" aria-live="polite">
-          {#if names !== null && namesScale}
-            {names} · {scaleSignature(namesScale)}
-          {:else}
-            —
-          {/if}
-        </span>
-        <button
-          class="btn"
-          aria-label="Name the notes by a scale with more notes"
-          disabled={names === null || deepest === null || names >= deepest}
-          onclick={() => stepNames(1)}
-        >+</button>
-        {#if tuning.nameDepth !== undefined}
-          <button class="btn" title="Name the notes as the diatonic where there is one, else as the scale played" onclick={autoNames}>Auto</button>
-        {/if}
-      </div>
-    </div>
+    {@render depthField()}
+    {@render namesField()}
   </div>
 
   {#if scale}

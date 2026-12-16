@@ -1893,6 +1893,69 @@ section("23. MOS tree: every depth's boxes agree with Xentonal's descent");
     ok(wanted.every((b) => got.has(key(b))) && narrow.length < boxes.length / 20,
        "a narrow view walks only near the boxes that show in it, and misses none", `${narrow.length} of ${boxes.length}`);
   }
+  {
+    // The EDO tab's tree: only the boxes some k\\n lies strictly inside.
+    const { edoSupport, edoDepth } = await import("../src/lib/mosTree.ts");
+    const key = (b) => `${b.depth} ${b.lo} ${b.hi}`;
+    let bad = 0, example = "";
+    for (let n = 2; n <= 72; n++) {
+      const got = new Set(mosBoxes(8, 0, 1, 0, n).map(key));
+      for (const b of mosBoxes(8)) {
+        let inside = false;
+        for (let k = 1; k < n; k++) if (b.lo + 1e-12 < k / n && k / n < b.hi - 1e-12) inside = true;
+        if (inside !== got.has(key(b))) {
+          bad++;
+          example ||= `${n}-EDO, ${b.large}L ${b.small}s at depth ${b.depth}`;
+        }
+      }
+    }
+    ok(bad === 0, "with an EDO, the tree to depth 8 is the boxes one of its steps lies strictly inside, for 2 to 72", example);
+
+    // Against Xentonal: every k\\n, at every depth before its descent stops,
+    // is in exactly one of those boxes, of its scale, and in that box's range.
+    bad = 0;
+    let n = 0;
+    example = "";
+    for (let e = 5; e <= 60; e++) {
+      const filtered = mosBoxes(8, 0, 1, 0, e);
+      for (let k = 1; k < e; k++) {
+        const t = XtTuning.fromEdo(k, e, 1200);
+        const halt = XtMos.haltDepth(t);
+        for (let d = 1; d <= 8 && (halt === null || d < halt); d++) {
+          const sig = XtMos.fromTuning(t, d)?.signature;
+          const hit = filtered.filter((b) => b.depth === d && b.lo < k / e && k / e < b.hi);
+          const r = hit.length === 1 ? edoSupport(hit[0], e) : null;
+          n++;
+          if (!sig || hit.length !== 1 || hit[0].large !== sig.large || hit[0].small !== sig.small || !r || k < r.min || k > r.max) {
+            bad++;
+            example ||= `${k}\\${e} at depth ${d}`;
+          }
+        }
+      }
+    }
+    ok(bad === 0 && n > 10000, `${n} EDO generators and depths before the halt fall in one filtered box, of Xentonal's scale`, example);
+
+    const diatonic = mosBoxes(4, 0, 1, 0, 31).find((b) => b.depth === 4 && b.large === 5 && b.small === 2 && b.lo > 0.5);
+    const r31 = diatonic && edoSupport(diatonic, 31), r12 = diatonic && edoSupport(diatonic, 12);
+    ok(r31?.min === 18 && r31.max === 18 && r12?.min === 7 && r12.max === 7 &&
+       !mosBoxes(4, 0, 1, 0, 10).some((b) => b.depth === 4 && b.large === 5 && b.small === 2),
+       "5L 2s holds 18\\31 and 7\\12 alone, and 10-EDO has no diatonic");
+
+    bad = 0;
+    example = "";
+    for (let e = 2; e <= 40; e++) {
+      let want = 0;
+      for (let k = 1; k < e; k++) {
+        const halt = XtMos.haltDepth(XtTuning.fromEdo(k, e, 1200));
+        want = Math.max(want, Math.min(10, (halt ?? 11) - 1));
+      }
+      if (edoDepth(e, 10) !== want) {
+        bad++;
+        example ||= `${e}-EDO: ${edoDepth(e, 10)}, not ${want}`;
+      }
+    }
+    ok(bad === 0, "an EDO's tree goes one depth short of its deepest halt, at most 10, for 2 to 40", example);
+  }
 }
 
 // --- summary ---------------------------------------------------------------

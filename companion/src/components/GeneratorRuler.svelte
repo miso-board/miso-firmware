@@ -21,10 +21,14 @@
   // lets it go and goes back to the whole period. The ruler is a second view of the same number as the
   // "generator in cents" box, not a second source of truth: it draws whatever
   // `value` it is given and reports changes through `onchange`.
+  //
+  // Given an `edo`, it is that EDO's ruler: a tick on each of its steps, every
+  // pick snapped to the nearest (reported through `onedo`), the arrow keys a
+  // step at a time, and only the scales its own generators make in the rows.
 
   import { onMount, untrack } from "svelte";
   import {
-    edoGenerators, generatorForRatio, hardness, METALLIC_MEANS, mosBoxes, mosInfo, signatureOf, stepSizes, type MosBox,
+    edoGenerators, edoSupport, generatorForRatio, hardness, METALLIC_MEANS, mosBoxes, mosInfo, signatureOf, stepSizes, type MosBox,
   } from "../lib/mosTree";
   import { justRatios } from "../lib/ratios";
   import { laneCount, temperamentsIn, type PlacedTemperament } from "../lib/temperaments";
@@ -36,16 +40,35 @@
     /** The period, in cents: the ruler's right-hand end. */
     max: number;
     onchange: (cents: number) => void;
-    /** Called with k and n when an EDO marker, k\n, is clicked. */
-    onedo?: (steps: number, edo: number) => void;
+    /**
+     * Called with k and n when an EDO marker, k\n, is clicked; on an EDO's
+     * ruler, for every pick, with the depth too where a box was clicked.
+     */
+    onedo?: (steps: number, edo: number, depth?: number) => void;
     /** The depth of the scale heard, kept in step with the selected box. */
     depth?: number | null;
     /** Called when a box is clicked: the generator where it was clicked, and the box's depth. */
     onselect?: (cents: number, depth: number) => void;
     /** How many depths of MOS scales to show under the ruler; 0 for none. */
     depths?: number;
+    /** An EDO of the period, to make this its ruler (above); none for any generator. */
+    edo?: number | null;
   }
-  let { value, max, onchange, onedo, depth = null, onselect, depths = 0 }: Props = $props();
+  let { value, max, onchange, onedo, depth = null, onselect, depths = 0, edo = null }: Props = $props();
+  // The EDO as mosBoxes takes it.
+  const only = $derived(edo ?? undefined);
+
+  /** The step of the EDO nearest `cents`, never 0 or the period. */
+  function edoStep(cents: number): number {
+    const n = edo!;
+    return Math.min(n - 1, Math.max(1, Math.round((cents / max) * n)));
+  }
+
+  /** A generator picked at `cents`: as it is, or on an EDO's ruler at the nearest step. */
+  function pick(cents: number) {
+    if (edo) onedo?.(edoStep(cents), edo);
+    else onchange(cents);
+  }
 
   const MARKS_H = 15; // room under the ruler for the EDO markers' labels
   const MAX_EDO_DEFAULT = 53;
@@ -159,10 +182,14 @@
     if (!b || !(max > 0)) return;
     const f = value / max;
     if (f >= b.lo && f <= b.hi) return;
-    const next = mosBoxes(b.depth, f, f).find((n) => n.depth === b.depth && n.lo <= f && f <= n.hi);
+    const next = mosBoxes(b.depth, f, f, 0, only).find((n) => n.depth === b.depth && n.lo <= f && f <= n.hi);
     if (next) {
       selected = next;
       untrack(() => moveGap(gapFor(next), GLIDE_MS));
+    } else if (edo) {
+      // On an EDO's ruler a step can be where no scale of this depth is: the
+      // descent stopped short of it, at the EDO or a smaller one.
+      untrack(deselect);
     }
   });
 
@@ -189,6 +216,10 @@
     }
     if (dragging && !selected) return;
     const b = boxHolding(d, value / max);
+    if (!b && edo) {
+      deselect(); // an EDO's generator at a depth its scale stopped short of
+      return;
+    }
     if (!b || (selected && same(b, selected))) return;
     if (dragging) {
       selected = b;
@@ -203,7 +234,7 @@
    */
   function boxHolding(depth: number, f: number): MosBox | null {
     const eps = 1e-12;
-    const held = mosBoxes(depth, f, f).filter((b) => b.depth === depth && b.lo <= f + eps && f - eps <= b.hi);
+    const held = mosBoxes(depth, f, f, 0, only).filter((b) => b.depth === depth && b.lo <= f + eps && f - eps <= b.hi);
     if (held.length < 2 || !selected) return held[0] ?? null;
     const c = (selected.lo + selected.hi) / 2;
     const dist = (b: MosBox) => Math.abs((b.lo + b.hi) / 2 - c);
@@ -334,16 +365,19 @@
     // Ratios show with no scale selected too, across the whole view, without
     // step sizes.
     drawnMarks = [];
-    if (selected || (markerKind === "ratio" && depths > 0)) {
+    if (edo) drawEdoTicks(ctx, edo, bodyH, token("--accent"));
+    if (selected || (markerKind === "ratio" && depths > 0) || edo) {
       const sel = selected;
       ctx.font = `10px ${MONO}`;
       const charW = ctx.measureText("0").width;
       const right = LEFT + plotW();
       const taken = new Uint8Array(Math.ceil(width) + 1);
-      const from = Math.max(sel ? sel.lo : 0, view.lo / max), to = Math.min(sel ? sel.hi : 1, view.hi / max);
+      // On an EDO's ruler, its steps across the whole view; otherwise only in the box.
+      const from = Math.max(sel && !edo ? sel.lo : 0, view.lo / max), to = Math.min(sel && !edo ? sel.hi : 1, view.hi / max);
       const eps = 1e-9;
       const candidates: { cents: number; label: string; sub: string; pick: () => void; colour?: string }[] =
         from > to ? []
+        : edo ? edoMarks(edo, from, to, sel)
         : markerKind === "metal"
           ? (sel ? METALLIC_MEANS : []).map((mean) => {
               const cents = generatorForRatio(sel!, mean.value) * max;
@@ -383,7 +417,7 @@
         taken.fill(1, l, r + 1);
         drawnMarks.push({ x, left, w, label: c.label, sub: c.sub, pick: c.pick, colour: c.colour });
       }
-      const colour = token(markerKind === "edo" ? "--accent" : "--good");
+      const colour = token(markerKind === "edo" || edo ? "--accent" : "--good");
       ctx.lineWidth = 1.5;
       ctx.textAlign = "center";
       ctx.textBaseline = "alphabetic";
@@ -426,6 +460,49 @@
       ctx.lineTo(mx, HEIGHT);
       ctx.stroke();
     }
+  }
+
+  /**
+   * An EDO's steps in view, as markers: the generator's own first, then those
+   * inside the selected scale's box (with its steps there, L:s), then the
+   * rest, so where labels would overlap the ones that matter keep theirs.
+   */
+  function edoMarks(n: number, from: number, to: number, sel: MosBox | null) {
+    const k0 = Math.max(1, Math.ceil(from * n - 1e-9)), k1 = Math.min(n - 1, Math.floor(to * n + 1e-9));
+    const inBox = sel ? edoSupport(sel, n) : null;
+    const now = Math.round((value / max) * n);
+    const marks: { cents: number; label: string; sub: string; pick: () => void; rank: number }[] = [];
+    for (let k = k0; k <= k1; k++) {
+      const inside = inBox !== null && k >= inBox.min && k <= inBox.max;
+      const sizes = inside ? stepSizes(sel!, { steps: k, edo: n }) : null;
+      marks.push({
+        cents: (k / n) * max,
+        label: `${k}\\${n}`,
+        sub: sizes ? `${sizes.large}:${sizes.small}` : "",
+        pick: () => onedo?.(k, n),
+        rank: k === now ? 0 : inside ? 1 : 2,
+      });
+    }
+    return marks.sort((a, b) => a.rank - b.rank);
+  }
+
+  /** A short tick up from the ruler's bottom edge on every step of the EDO in view, where they are far enough apart to see. */
+  function drawEdoTicks(ctx: CanvasRenderingContext2D, n: number, bodyH: number, colour: string) {
+    const pxPerStep = (plotW() / (view.hi - view.lo)) * (max / n);
+    if (pxPerStep < 3) return;
+    const k0 = Math.max(1, Math.ceil((view.lo / max) * n)), k1 = Math.min(n - 1, Math.floor((view.hi / max) * n));
+    ctx.save();
+    ctx.strokeStyle = colour;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let k = k0; k <= k1; k++) {
+      const x = Math.round(xOf((k / n) * max)) + 0.5;
+      ctx.moveTo(x, RULER_BOTTOM);
+      ctx.lineTo(x, RULER_BOTTOM - bodyH * 0.18);
+    }
+    ctx.stroke();
+    ctx.restore();
   }
 
   /**
@@ -480,7 +557,7 @@
     const span = view.hi - view.lo;
     const right = LEFT + plotW();
     // Only boxes at least half a pixel wide are walked to.
-    const boxes = mosBoxes(depths, view.lo / max, view.hi / max, (0.5 * span) / plotW() / max);
+    const boxes = mosBoxes(depths, view.lo / max, view.hi / max, (0.5 * span) / plotW() / max, only);
     drawn = [];
 
     // Depth numbers in the left margin.
@@ -581,6 +658,7 @@
     void max;
     void maxEdo;
     void markerKind;
+    void edo;
     void width;
     void themeTick;
     void depths;
@@ -776,7 +854,7 @@
     if (t) {
       // As a box: the generator where clicked, and the range framed. The box
       // stays selected; the bar is only a place to look.
-      onchange(centsAt(e.clientX));
+      pick(centsAt(e.clientX));
       frame(Math.max(0, t.lo), Math.min(max, t.hi));
       return;
     }
@@ -792,18 +870,22 @@
       if (b) {
         // Selected first, so the depth this sets finds it already chosen.
         select(b);
-        if (onselect) onselect(centsAt(e.clientX), b.depth);
+        if (edo) {
+          // The step nearest the click that is inside the box.
+          const r = edoSupport(b, edo)!;
+          onedo?.(Math.min(r.max, Math.max(r.min, edoStep(centsAt(e.clientX)))), edo, b.depth);
+        } else if (onselect) onselect(centsAt(e.clientX), b.depth);
         else onchange(centsAt(e.clientX));
       }
       return;
     }
     canvas.setPointerCapture(e.pointerId);
     dragging = true;
-    onchange(centsAt(e.clientX));
+    pick(centsAt(e.clientX));
   }
   function onMove(e: PointerEvent) {
     if (dragging) {
-      onchange(centsAt(e.clientX));
+      pick(centsAt(e.clientX));
       return;
     }
     const t = tempAt(localX(e.clientX), localY(e.clientY));
@@ -837,7 +919,8 @@
     overTemp = null;
   }
 
-  // Arrow keys: a tenth of a cent, or a whole cent with Shift. + and − zoom
+  // Arrow keys: a tenth of a cent, or a whole cent with Shift (a step, on an
+  // EDO's ruler). + and − zoom
   // about the marker; 0 shows the whole period again; Escape lets go of a
   // selected scale.
   function onKey(e: KeyboardEvent) {
@@ -856,7 +939,8 @@
       : e.key === "ArrowLeft" || e.key === "ArrowDown" ? -1 : 0;
     if (dir === 0) return;
     e.preventDefault();
-    onchange(clamp(value + dir * (e.shiftKey ? 1 : 0.1)));
+    if (edo) onedo?.(Math.min(edo - 1, Math.max(1, Math.round((value / max) * edo) + dir)), edo);
+    else onchange(clamp(value + dir * (e.shiftKey ? 1 : 0.1)));
   }
 
   const zoomed = $derived(view.hi - view.lo < max - 1e-9);
@@ -872,7 +956,7 @@
   aria-valuemin={0}
   aria-valuemax={max}
   aria-valuenow={value}
-  aria-valuetext="{value.toFixed(3)} cents"
+  aria-valuetext={edo ? `${Math.round((value / max) * edo)} steps of ${edo}, ${value.toFixed(3)} cents` : `${value.toFixed(3)} cents`}
   onpointerdown={onDown}
   onpointermove={onMove}
   onpointerup={onUp}
@@ -882,7 +966,7 @@
 ></canvas>
 <div class="mt-1 flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-xs" style="color: var(--text-dim)">
   <span>Scroll to zoom about the pointer, sideways to pan.</span>
-  {#if depths > 0}
+  {#if depths > 0 && !edo}
     <div class="flex items-center gap-1" role="group" aria-label="Markers in a selected scale">
       Mark
       {#each [

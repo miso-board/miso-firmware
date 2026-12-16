@@ -48,19 +48,30 @@ export function mosInfo(b: Pick<MosBox, "large" | "small">): MosInfo | null {
  * Every box from depth 1 to `maxDepth` that overlaps [from, to] (fractions of
  * the period) and is at least `minWidth` wide: the tree is walked only where a
  * box would show, so a narrow view of a deep tree stays cheap.
+ *
+ * Given `edo`, only the boxes some generator k\\edo lies strictly inside: the
+ * scales that EDO's own generators make, both steps a whole number of its
+ * steps and neither of them nothing. A box's ends are left out, as there the
+ * scale is equal-stepped (the EDO itself, or a smaller one) or a step is gone.
+ * Where a node's whole range holds no k\\edo, nothing under it does either, so
+ * the walk stops there.
  */
-export function mosBoxes(maxDepth: number, from = 0, to = 1, minWidth = 0): MosBox[] {
+export function mosBoxes(maxDepth: number, from = 0, to = 1, minWidth = 0, edo?: number): MosBox[] {
   const out: MosBox[] = [];
   // Depth 0 is the identity: generators from 0/1 to 1/0, the first step always L.
   const walk = (a: number, b: number, c: number, d: number, depth: number) => {
     if (depth > maxDepth) return;
     const lo = b / d, hi = c === 0 ? 1 : Math.min(1, a / c), mid = (a + b) / (c + d);
     if (hi < from || lo > to || hi - lo < minWidth) return;
+    if (edo !== undefined && edoStepsBetween(b, d, a, c, edo) === null) return;
     if (depth > 0) {
       // Below the mediant the next move is L, and step y (d of them) is large.
       const m = { a, b, c, d };
-      out.push({ depth, lo, hi: mid, large: d, small: c, next: "L", m });
-      out.push({ depth, lo: mid, hi, large: c, small: d, next: "R", m });
+      const boxes: MosBox[] = [
+        { depth, lo, hi: mid, large: d, small: c, next: "L", m },
+        { depth, lo: mid, hi, large: c, small: d, next: "R", m },
+      ];
+      for (const box of boxes) if (edo === undefined || edoSupport(box, edo) !== null) out.push(box);
     }
     walk(a + b, b, c + d, d, depth + 1); // M·L
     if (depth > 0) walk(a, a + b, c, c + d, depth + 1); // M·R; from the identity, g < p rules it out
@@ -69,7 +80,37 @@ export function mosBoxes(maxDepth: number, from = 0, to = 1, minWidth = 0): MosB
   return out;
 }
 
-function gcd(a: number, b: number): number {
+/**
+ * The k with pn/pd < k/n < qn/qd, and 0 < k < n, as a range; null if there
+ * are none. A qd of 0 is the top of the period.
+ */
+function edoStepsBetween(pn: number, pd: number, qn: number, qd: number, n: number): { min: number; max: number } | null {
+  const min = Math.max(1, Math.floor((pn * n) / pd) + 1);
+  const max = qd === 0 ? n - 1 : Math.min(n - 1, Math.ceil((qn * n) / qd) - 1);
+  return min <= max ? { min, max } : null;
+}
+
+/**
+ * The generators k\\n strictly inside a box, as a range of k: those whose
+ * scale at the box's depth is the box's, both steps at least one step of n.
+ * Null if there are none. (Xentonal's Mos.edoSupport, unnormalised: both
+ * halves of the period.)
+ */
+export function edoSupport(box: MosBox, n: number): { min: number; max: number } | null {
+  const { a, b, c, d } = box.m;
+  return box.next === "L"
+    ? edoStepsBetween(b, d, a + b, c + d, n)
+    : edoStepsBetween(a + b, c + d, a, c, n);
+}
+
+/** The deepest depth, up to `cap`, at which some generator of `n`-EDO makes a box. */
+export function edoDepth(n: number, cap: number): number {
+  let deepest = 0;
+  for (const b of mosBoxes(cap, 0, 1, 0, n)) deepest = Math.max(deepest, b.depth);
+  return deepest;
+}
+
+export function gcd(a: number, b: number): number {
   while (b) [a, b] = [b, a % b];
   return a;
 }

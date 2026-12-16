@@ -55,19 +55,31 @@ USB-connected board's own keys only.
 icons — each a 2×2 tiling of boards in that preset's own colours and layout —
 with *Create new* at the end, a bin on the selected one, and Save, Duplicate,
 Copy JSON, Import and Send to board beneath.
-Below that, in the order each depends on the last: the **tuning**, in two tabs
-over the one tuning the preset holds. **EDOs**, open first, is where to start:
-a button for each of nine common equal divisions of the octave (7, 26, 19, 31,
-12, 53, 41, 17, 22, narrowest fifth first), each its diatonic with sharps and
-flats, and a word when the preset's tuning is none of them. **MOS** is the
+Below that, in the order each depends on the last: the **tuning**, in three
+tabs over the one tuning the preset holds. **Quick start**, open first, is
+where to start: a button for each of nine common equal divisions of the octave
+(7, 26, 19, 31, 12, 53, 41, 17, 22, narrowest fifth first), each its diatonic
+with sharps and flats, and a word when the preset's tuning is none of them.
+**EDO** starts from any equal division of the octave (2 to 10000, typed or
+stepped with − and +; a new one takes its step nearest the generator that
+keeps the scale played, so 12's 7\12 becomes 31's 18\31): the generator is
+one of its steps, typed as k or picked on the ruler, which then has a tick on
+every step, snaps every pick to the nearest, and moves a step at a time with
+the arrow keys; and the MOS tree under it holds only the scales the EDO's own
+steps make (a box shows where some k\n lies strictly inside it, so both steps
+are whole steps of the EDO and neither is nothing; `mosBoxes(…, edo)` in
+`src/lib/mosTree.ts`), as deep as they go, up to 10. Clicking a box takes the
+step nearest the click inside it. A generator that shares a factor with the
+EDO (14\24) is kept as given, with a note that it reaches only some of the
+notes (12 of 24) and that reaching the rest is still to come. **MOS** is the
 rest: a period (2/1, 1\2 to 1\7 of the octave, or 3/1 to 8/1), a generator on
 a ruler over the whole period or in cents, the step bar and the **MOS tree**
 around the ruler (below), a depth with − and + that names the scale it gives
-("5L 2s", "12 notes, equal"), and the names. Both show and write the same
-tuning, so a generator set in MOS on 31-EDO's fifth lights 31 in EDOs; the MOS
-tab's ruler and tree are built only while it is open, and stop when it closes,
-any glide with them. The tab open is remembered on the computer
-(`miso-tuning-tab-v1`). Under either is concert pitch, as a note and a
+("5L 2s", "12 notes, equal"), and the names. All three show and write the
+same tuning, so a generator set in MOS on 31-EDO's fifth lights 31 in Quick
+start; a tab's ruler and tree are built only while it is open, and stop when
+it closes, any glide with them. The tab open is remembered on the computer
+(`miso-tuning-tab-v2`). Under any is concert pitch, as a note and a
 frequency; the **layout**, picked from live icons — 2×2 board tilings drawn in
 the preset's own colour rows — with the interval each direction makes, the
 key and step vectors to type for a custom layout, buttons to turn it in 60° steps, and the
