@@ -604,6 +604,9 @@
       ro.disconnect();
       stopTheme();
       canvas.removeEventListener("wheel", onWheel);
+      // Closed mid-glide (the tuning panel's MOS tab left): no frames run on.
+      for (const slot of [viewGlide, gapGlide]) if (slot.id) cancelAnimationFrame(slot.id);
+      viewGlide.id = gapGlide.id = 0;
     };
   });
 

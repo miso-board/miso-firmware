@@ -2,20 +2,23 @@
   // The tuning: a period, a generator, how deep a scale to hear it through,
   // and where concert pitch sits.
   //
-  // The generator has three ways to set it and no modes between them. The EDO
-  // buttons, the ruler and the cents box all show the same generator and all
-  // write it, so whichever was touched last, the others follow: drag the ruler
-  // onto 31-EDO's fifth and the 31 button lights up. The EDO buttons are EDOs
-  // of the octave, so they are offered only when the period is 2/1.
+  // Two tabs set it, over the one tuning the preset holds. EDOs is where to
+  // start: a few equal divisions of the octave, each its diatonic with sharps
+  // and flats, a button apiece. MOS is everything else: the period, the
+  // generator on the ruler or in cents, the tree of scales under it, depth and
+  // names. Neither is a mode: both show and write the same tuning, so a fifth
+  // dragged onto 31-EDO's in MOS lights the 31 button in EDOs. The MOS tab's
+  // ruler and tree are only built while it is open, and cost nothing
+  // otherwise. Concert pitch is under both.
   //
   // The layout is chosen separately (LayoutPicker), below this — a tuning comes
   // first, because a layout only says which interval each direction is, and the
   // tuning is what makes those intervals a size.
 
   import {
-    SELECTABLE_EDOS, PERIODS, DEFAULT_REFERENCE, OCTAVE,
+    PERIODS, DEFAULT_REFERENCE, OCTAVE,
     REFERENCE_HZ_MIN, REFERENCE_HZ_MAX,
-    effectiveEdo, edoOfTuning, effectiveDepth, deepestDepth, generatorCents, isOctave,
+    edoOfTuning, effectiveDepth, deepestDepth, generatorCents, isOctave,
     periodCents, periodName, pitchMapError, referenceOf, referenceError, referenceOffsetCents,
     samePeriod, scaleOf, scaleSignature, tuningError, customLayoutError, customLayoutOf,
     nameOf, C4_PITCH, A4_PITCH, noteNameError, pitchOfName, type PG, namesDepth, namesScaleOf, withNamesDepth,
@@ -30,7 +33,6 @@
   // The tunings worth a button of their own, from the narrowest fifth to the
   // widest.
   const FEATURED_EDOS = [7, 26, 19, 31, 12, 53, 41, 17, 22] as const;
-  const OTHER_EDOS = SELECTABLE_EDOS.filter((e) => !(FEATURED_EDOS as readonly number[]).includes(e));
   const fifthSteps = (edo: number) => Math.round(Math.log2(1.5) * edo);
   const edoFifth = (edo: number) => (fifthSteps(edo) * 1200) / edo;
   // Depths of MOS scales shown under the ruler: 10 for now, scales of up to 144 notes.
@@ -58,12 +60,36 @@
    * light the buttons too.
    */
   const matchedEdo = $derived.by<number | null>(() => {
+    if (!octave) return null;
     const e = edoOfTuning(tuning);
     return e !== null && e.steps === fifthSteps(e.edo) ? e.edo : null;
   });
-  const otherEdo = $derived(
-    matchedEdo !== null && !(FEATURED_EDOS as readonly number[]).includes(matchedEdo) ? matchedEdo : null,
+  const onAButton = $derived(matchedEdo !== null && (FEATURED_EDOS as readonly number[]).includes(matchedEdo));
+
+  // Which tab is open, remembered on this computer. EDOs until MOS is chosen.
+  const TAB_KEY = "miso-tuning-tab-v1";
+  type TuningTab = "edo" | "mos";
+  let tab = $state<TuningTab>(
+    (() => {
+      try {
+        return localStorage.getItem(TAB_KEY) === "mos" ? "mos" : "edo";
+      } catch {
+        return "edo";
+      }
+    })(),
   );
+  function openTab(t: TuningTab) {
+    tab = t;
+    try {
+      localStorage.setItem(TAB_KEY, t);
+    } catch {
+      // Not remembered: private browsing, or storage full. It still opens.
+    }
+  }
+  const TABS: [TuningTab, string, string][] = [
+    ["edo", "EDOs", "A few equal divisions of the octave, each its familiar diatonic"],
+    ["mos", "MOS", "Any period and generator, and the tree of scales they make"],
+  ];
 
   let centsDraft = $state("");
   // Re-seed the draft whenever the stored tuning changes from elsewhere (a
@@ -208,13 +234,65 @@
   class="mb-3.5 rounded-lg border p-4"
   style="background: var(--panel); border-color: var(--line); box-shadow: var(--shadow)"
 >
-  <h2 class="m-0 mb-1 text-[11px] font-semibold uppercase tracking-[0.14em]" style="color: var(--text-dim)">
+  <h2 class="m-0 mb-2 text-[11px] font-semibold uppercase tracking-[0.14em]" style="color: var(--text-dim)">
     Tuning
   </h2>
+
+  <div class="tabs" role="tablist" aria-label="Ways to set the tuning">
+    {#each TABS as [id, label, tip]}
+      <button
+        id="tuning-tab-{id}"
+        class="tab"
+        class:active={tab === id}
+        role="tab"
+        aria-selected={tab === id}
+        aria-controls="tuning-panel-{id}"
+        title={tip}
+        onclick={() => openTab(id)}
+      >{label}</button>
+    {/each}
+  </div>
+
+  {#if tab === "edo"}
+  <div id="tuning-panel-edo" role="tabpanel" aria-labelledby="tuning-tab-edo">
+  <p class="m-0 mb-3 text-xs" style="color: var(--text-dim)">
+    Pick an equal division of the octave. Each plays the familiar notes, C D E F G A B with
+    sharps and flats; 12 is the tuning most music is in, and the others shade every interval a
+    little differently, some with notes between 12's. Under each is the size of its fifth.
+  </p>
+
+  <div class="edos" role="radiogroup" aria-label="Equal division of the octave">
+    {#each FEATURED_EDOS as edo}
+      {@const selected = matchedEdo === edo}
+      <button
+        class="edo"
+        class:selected
+        role="radio"
+        aria-checked={selected}
+        aria-label="{edo}-EDO"
+        onclick={() => setEdo(edo)}
+      >
+        <span class="n">{edo}</span>
+        <span class="unit">EDO</span>
+        <span class="mono cents">{edoFifth(edo).toFixed(1)}¢</span>
+      </button>
+    {/each}
+  </div>
+
+  {#if !onAButton}
+    <p class="note" style="border-color: var(--line); color: var(--text-dim)">
+      This preset's tuning, {periodName(tuning.period)} with a {generator.toFixed(3)}¢
+      generator{#if scale}, playing {scaleSignature(scale)}{/if}, is none of these.
+      Pick one to switch to it, or see it in <button class="link" onclick={() => openTab("mos")}>MOS</button>.
+    </p>
+  {/if}
+  </div>
+  {:else}
+  <div id="tuning-panel-mos" role="tabpanel" aria-labelledby="tuning-tab-mos">
   <p class="m-0 mb-3 text-xs" style="color: var(--text-dim)">
     A tuning is a period and a generator: stack generators, fold them into the period, and you
-    have a scale. Pick an equal division of the octave for a fifth, or set the generator directly on
-    the ruler; they are the same control. Depth chooses which of the scales it makes you play.
+    have a scale. Set the generator on the ruler or in cents, or pick a scale in the tree under it.
+    Depth chooses which of the scales it makes you play.
   </p>
 
   <div class="mb-3 flex flex-wrap items-end gap-x-6 gap-y-3">
@@ -288,49 +366,6 @@
     </div>
   </div>
 
-  <div
-    class="edos"
-    role="radiogroup"
-    aria-label="Equal division of the octave"
-    title={octave ? undefined : "EDO buttons are equal divisions of 2/1; choose 2/1 as the period to use them."}
-  >
-    {#each FEATURED_EDOS as edo}
-      {@const selected = matchedEdo === edo}
-      <button
-        class="edo"
-        class:selected
-        role="radio"
-        aria-checked={selected}
-        aria-label="{edo}-EDO"
-        disabled={!octave}
-        onclick={() => setEdo(edo)}
-      >
-        <span class="n">{edo}</span>
-        <span class="unit">EDO</span>
-        <span class="mono cents">{edoFifth(edo).toFixed(1)}¢</span>
-      </button>
-    {/each}
-    <label class="edo other" class:selected={otherEdo !== null}>
-      <span class="unit">Other EDO</span>
-      <select
-        class="btn"
-        value={otherEdo ?? ""}
-        aria-label="Other equal divisions of the octave"
-        disabled={!octave}
-        onchange={(e) => {
-          if (e.currentTarget.value !== "") setEdo(+e.currentTarget.value);
-        }}
-      >
-        <option value="">choose…</option>
-        {#each OTHER_EDOS as e}<option value={e}>{e}-EDO</option>{/each}
-        <!-- A preset saved in an EDO no longer offered keeps it, and shows it. -->
-        {#if otherEdo !== null && !OTHER_EDOS.includes(otherEdo)}
-          <option value={otherEdo}>{otherEdo}-EDO (plays as {effectiveEdo(otherEdo)}-EDO)</option>
-        {/if}
-      </select>
-    </label>
-  </div>
-
   {#if scale}
     <!-- Lined up with the ruler's period: its left margin holds the depth numbers. -->
     <div class="mt-3">
@@ -357,7 +392,11 @@
         onchange={() => commitCents(centsDraft)}
       />
     </label>
+  </div>
+  </div>
+  {/if}
 
+  <div class="mt-3 flex flex-wrap items-end gap-x-6 gap-y-3">
     <div class="field">
       Concert pitch
       <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
@@ -460,8 +499,36 @@
   .edo.selected .n { color: var(--accent); }
   .edo .unit { font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; }
   .edo .cents { font-size: 11px; margin-top: 3px; }
-  .edo.other { cursor: default; gap: 6px; flex: 1.6 1 132px; }
-  .edo.other .btn { padding: 5px 8px; font-size: 13px; max-width: 100%; }
+
+  .tabs {
+    display: flex;
+    gap: 2px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .tab {
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-dim);
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    padding: 6px 12px;
+    cursor: pointer;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+  .link {
+    font: inherit;
+    color: var(--accent);
+    background: none;
+    border: none;
+    padding: 0;
+    text-decoration: underline;
+    cursor: pointer;
+  }
 
   .field {
     display: flex;
