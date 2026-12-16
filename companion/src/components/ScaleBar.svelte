@@ -14,7 +14,7 @@
 
   import { onMount } from "svelte";
   import { hardness, mosBoxes, scaleSteps } from "../lib/mosTree";
-  import { boxFill, boxText, hueOfLarge, isLightTheme, onThemeChange } from "../lib/mosColours";
+  import { boxFill, boxText, hardnessFill, hueOfLarge, isLightTheme, onThemeChange } from "../lib/mosColours";
 
   interface Props {
     /** The period, in cents. */
@@ -55,14 +55,13 @@
       return { large: c, small: c };
     }
     const soft = boxFill(hueOfLarge(box.large + box.small), light);
-    const hardHue = hueOfLarge(box.large);
-    const hard = boxFill(hardHue, light);
-    const opposite = boxFill((hardHue + 180) % 360, light);
-    const t = (hardness(box, generator / period) * 100).toFixed(2);
-    // Round the hue circle, so the colours on the way stay as vivid as the ends.
+    const opposite = boxFill((hueOfLarge(box.large) + 180) % 360, light);
+    const t = hardness(box, generator / period);
+    // Round the hue circle, so the colours on the way stay as vivid as the
+    // ends. The large step is the colour the selected box in the tree takes.
     return {
-      large: `color-mix(in oklch, ${hard} ${t}%, ${soft})`,
-      small: `color-mix(in oklch, ${opposite} ${t}%, ${soft})`,
+      large: hardnessFill(box.large, box.small, t, light),
+      small: `color-mix(in oklch, ${opposite} ${(t * 100).toFixed(2)}%, ${soft})`,
     };
   });
 

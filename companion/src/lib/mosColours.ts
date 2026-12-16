@@ -46,3 +46,13 @@ export function onThemeChange(f: () => void): () => void {
     mo.disconnect();
   };
 }
+
+/**
+ * A box's fill at hardness `t` (0 where L = s, 1 where the small step is
+ * gone): its soft child's colour, (x+y)L xs, turning evenly round the hue
+ * circle into its hard child's, xL (x+y)s, which is the box's own colour.
+ */
+export function hardnessFill(large: number, small: number, t: number, light: boolean): string {
+  const soft = boxFill(hueOfLarge(large + small), light), hard = boxFill(hueOfLarge(large), light);
+  return `color-mix(in oklch, ${hard} ${(Math.min(1, Math.max(0, t)) * 100).toFixed(2)}%, ${soft})`;
+}

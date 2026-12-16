@@ -24,10 +24,11 @@
 
   import { onMount, untrack } from "svelte";
   import {
-    edoGenerators, generatorForRatio, METALLIC_MEANS, mosBoxes, mosInfo, signatureOf, stepSizes, type MosBox,
+    edoGenerators, generatorForRatio, hardness, METALLIC_MEANS, mosBoxes, mosInfo, signatureOf, stepSizes, type MosBox,
   } from "../lib/mosTree";
   import { justRatios } from "../lib/ratios";
-  import { boxFill, boxStroke, boxText, hueOfLarge, isLightTheme, onThemeChange } from "../lib/mosColours";
+  import { laneCount, temperamentsIn, type PlacedTemperament } from "../lib/temperaments";
+  import { boxFill, boxStroke, boxText, hardnessFill, hueOfLarge, isLightTheme, onThemeChange } from "../lib/mosColours";
 
   interface Props {
     /** The generator, in cents. */
@@ -66,7 +67,9 @@
   const LEFT = $derived(depths > 0 ? 26 : 10);
   const RIGHT = 10;
   const marksH = $derived(depths > 0 ? MARKS_H : 0);
-  const SELECTED_GAP = 36; // extra room opened above the rows while a scale is selected
+  const SELECTED_GAP = 36; // extra room opened above the rows while a scale is selected, at the least
+  const TEMP_Y = 31; // below the ruler: the top of the band of named temperaments, in that room
+  const LANE_H = 18; // one lane of the band
   const FRAME = 0.85; // how much of the width a selected box is zoomed to fill
   const GLIDE_MS = 420;
   const SELECT_MS = 650; // the glide to a selected scale: centring, then zooming
@@ -97,6 +100,21 @@
     silver: ["#c9d0d8", "#737c86"],
     bronze: ["#d08a4c", "#985624"],
   };
+  // The named temperaments whose ranges meet the selected scale's box, each in
+  // a lane of the band under the markers; and those as last drawn, for the
+  // pointer.
+  const temps = $derived(selected ? placedIn(selected) : []);
+  let drawnTemps: { t: PlacedTemperament; x0: number; x1: number; y: number }[] = [];
+  let overTemp = $state<PlacedTemperament | null>(null);
+  function placedIn(b: MosBox) {
+    return temperamentsIn(max, b.lo * max, b.hi * max);
+  }
+  /** The room to open over the rows for a box: enough for its band's lanes. */
+  function gapFor(b: MosBox) {
+    const lanes = laneCount(placedIn(b));
+    return Math.max(SELECTED_GAP, TEMP_Y + lanes * LANE_H + 5 - MARKS_H - TREE_GAP);
+  }
+
   // The just ratios inside the period, simplest first.
   const ratios = $derived(justRatios(max));
   // The markers as last drawn, for clicking; and whether one is under the pointer.
@@ -142,7 +160,10 @@
     const f = value / max;
     if (f >= b.lo && f <= b.hi) return;
     const next = mosBoxes(b.depth, f, f).find((n) => n.depth === b.depth && n.lo <= f && f <= n.hi);
-    if (next) selected = next;
+    if (next) {
+      selected = next;
+      untrack(() => moveGap(gapFor(next), GLIDE_MS));
+    }
   });
 
   // The selection and the depth heard keep in step. A change of depth (the
@@ -171,7 +192,7 @@
     if (!b || (selected && same(b, selected))) return;
     if (dragging) {
       selected = b;
-      moveGap(SELECTED_GAP, GLIDE_MS);
+      moveGap(gapFor(b), GLIDE_MS);
     } else select(b);
   }
 
@@ -384,6 +405,7 @@
       ctx.lineWidth = 1;
     }
 
+    drawTemperaments(ctx, light);
     if (depths > 0) drawTree(ctx, dim, text, light);
 
     // The marker: a triangle whose tip rests on the ruler's top edge, and a
@@ -404,6 +426,54 @@
       ctx.lineTo(mx, HEIGHT);
       ctx.stroke();
     }
+  }
+
+  /**
+   * The band of named temperaments under a selected scale's markers: each a
+   * bar over its generator range in its own colour, named where it has room,
+   * in lanes where ranges overlap. It comes in as the gap opens.
+   */
+  function drawTemperaments(ctx: CanvasRenderingContext2D, light: boolean) {
+    drawnTemps = [];
+    if (!selected || temps.length === 0) return;
+    const right = LEFT + plotW();
+    const alpha = Math.max(0, Math.min(1, (gap - (TEMP_Y - MARKS_H - TREE_GAP)) / (SELECTED_GAP - (TEMP_Y - MARKS_H - TREE_GAP))));
+    if (alpha <= 0) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(LEFT, RULER_BOTTOM + TEMP_Y - 1, right - LEFT, temps.length * LANE_H + 2);
+    ctx.clip();
+    ctx.globalAlpha = alpha;
+    ctx.font = `600 10px ${MONO}`;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "center";
+    for (const t of temps) {
+      const x0 = Math.max(LEFT - 1, xOf(t.lo)), x1 = Math.min(right + 1, xOf(t.hi));
+      if (x1 - x0 < 0.5) continue;
+      const y = RULER_BOTTOM + TEMP_Y + t.lane * LANE_H, h = LANE_H - 3;
+      drawnTemps.push({ t, x0, x1, y });
+      const hover = overTemp !== null && overTemp.name === t.name && overTemp.mirrored === t.mirrored;
+      ctx.fillStyle = `color-mix(in oklab, ${t.colour} ${hover ? 90 : light ? 60 : 55}%, ${light ? "#ffffff" : "#000000"})`;
+      ctx.fillRect(x0, y, x1 - x0, h);
+      ctx.strokeStyle = t.colour;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x0 + 0.5, y + 0.5, Math.max(0, x1 - x0 - 1), h - 1);
+      // The name, or as much of it as fits with an ellipsis (three letters at least).
+      let name = t.name;
+      for (let n = name.length; n >= 3 && ctx.measureText(name).width + 8 > x1 - x0; n--) name = `${t.name.slice(0, n - 1).trimEnd()}…`;
+      if (ctx.measureText(name).width + 8 <= x1 - x0) {
+        ctx.fillStyle = light ? "#11161c" : "#f2f4f7";
+        ctx.fillText(name, (x0 + x1) / 2, y + h / 2 + 0.5);
+      }
+    }
+    ctx.restore();
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+  }
+
+  /** The named temperament under a point, if any. */
+  function tempAt(x: number, y: number): PlacedTemperament | null {
+    return drawnTemps.find((d) => x >= d.x0 && x < d.x1 && y >= d.y && y < d.y + LANE_H - 3)?.t ?? null;
   }
 
   function drawTree(ctx: CanvasRenderingContext2D, dim: string, text: string, light: boolean) {
@@ -433,7 +503,12 @@
       drawn.push({ box: b, x0, x1, y });
       ctx.globalAlpha = selected && !same(b, selected) ? FADED : 1;
       const h = hueOf(b);
-      ctx.fillStyle = boxFill(h, light);
+      // The selected box is one colour from its soft child's to its hard
+      // child's, by where the generator is across it; the step bar's large
+      // step is the same.
+      ctx.fillStyle = selected && same(b, selected)
+        ? hardnessFill(b.large, b.small, hardness(b, value / max), light)
+        : boxFill(h, light);
       ctx.fillRect(x0, y, x1 - x0, ROW_H);
       if (x1 - x0 >= 3) {
         ctx.strokeStyle = boxStroke(h, light);
@@ -602,14 +677,23 @@
    */
   function select(b: MosBox) {
     selected = b;
-    const bc = ((b.lo + b.hi) / 2) * max, bw = (b.hi - b.lo) * max;
+    moveGap(gapFor(b), SELECT_MS);
+    frame(b.lo * max, b.hi * max);
+  }
+
+  /**
+   * Glides the range lo–hi (cents) to the middle of the view, filling most of
+   * it, as `select` does a box: a selected box, or a named temperament's
+   * range clicked in the band.
+   */
+  function frame(rlo: number, rhi: number) {
+    const bc = (rlo + rhi) / 2, bw = rhi - rlo;
     const span = Math.min(max, Math.max(MIN_SPAN, bw / FRAME));
     const lo = Math.min(max - span, Math.max(0, bc - span / 2)), hi = lo + span;
     const pw = plotW();
     // The box's centre (screen x) and width (px), now and at the end.
     const c0 = xOf(bc), w0 = (bw * pw) / (view.hi - view.lo);
     const c1 = LEFT + ((bc - lo) / span) * pw, w1 = (bw * pw) / span;
-    moveGap(SELECTED_GAP, SELECT_MS);
     animate(SELECT_MS, (t) => {
       const ec = easeOut(part(t, 0, 0.5)), ew = easeInOut(part(t, 0.15, 1));
       const c = c0 + (c1 - c0) * ec, w = Math.exp(Math.log(w0) + (Math.log(w1) - Math.log(w0)) * ew);
@@ -685,6 +769,14 @@
       mark.pick();
       return;
     }
+    const t = tempAt(localX(e.clientX), localY(e.clientY));
+    if (t) {
+      // As a box: the generator where clicked, and the range framed. The box
+      // stays selected; the bar is only a place to look.
+      onchange(centsAt(e.clientX));
+      frame(Math.max(0, t.lo), Math.min(max, t.hi));
+      return;
+    }
     if (inGap(localY(e.clientY))) {
       deselect();
       wholePeriod();
@@ -711,8 +803,18 @@
       onchange(centsAt(e.clientX));
       return;
     }
-    overGap = inGap(localY(e.clientY));
+    const t = tempAt(localX(e.clientX), localY(e.clientY));
+    if (t !== overTemp) {
+      overTemp = t;
+      canvas.title = t
+        ? `${t.name}: ${t.loLabel} to ${t.hiLabel} (${t.lo.toFixed(2)}¢ to ${t.hi.toFixed(2)}¢)` +
+          `${t.mirrored ? ", as the period less the generator" : ""}` +
+          `${t.commas.length ? `. Tempers out ${t.commas.join(", ")}` : ""}`
+        : "";
+    }
+    overGap = !t && inGap(localY(e.clientY));
     overMark = markAt(localX(e.clientX), localY(e.clientY)) !== null;
+    if (t) return;
     const b = boxAt(localX(e.clientX), localY(e.clientY));
     if (b === hovered || (b && hovered && same(b, hovered))) return;
     hovered = b;
@@ -729,6 +831,7 @@
     if (!dragging) hovered = null;
     overGap = false;
     overMark = false;
+    overTemp = null;
   }
 
   // Arrow keys: a tenth of a cent, or a whole cent with Shift. + and − zoom
@@ -759,7 +862,7 @@
 <canvas
   bind:this={canvas}
   class="block w-full select-none"
-  style="height: {HEIGHT}px; touch-action: none; cursor: {dragging ? 'ew-resize' : hovered || overGap || overMark ? 'pointer' : 'crosshair'}"
+  style="height: {HEIGHT}px; touch-action: none; cursor: {dragging ? 'ew-resize' : hovered || overGap || overMark || overTemp ? 'pointer' : 'crosshair'}"
   role="slider"
   tabindex="0"
   aria-label="Generator in cents"

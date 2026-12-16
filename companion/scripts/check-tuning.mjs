@@ -1848,6 +1848,29 @@ section("23. MOS tree: every depth's boxes agree with Xentonal's descent");
       }
     }
     ok(barBad === 0 && barN > 40, `the step bar has Xentonal's step counts and sizes in ${barN} scales`, String(barBad));
+    // Named temperaments: every range sound, the diatonic's seven in order, mirrored on the side of fourths.
+    const { TEMPERAMENTS, temperamentsIn } = await import("../src/lib/temperaments.ts");
+    const badRange = TEMPERAMENTS.filter((t) => !(t.lo >= 0 && t.lo < t.hi && t.hi <= t.period) || !/^#[0-9a-f]{6}$/.test(t.colour));
+    ok(TEMPERAMENTS.length === 83 && badRange.length === 0, "83 named temperaments, each a range inside its period with a colour",
+       badRange.map((t) => t.name).join(", "));
+    const dia = temperamentsIn(1200, diatonic.lo * 1200, diatonic.hi * 1200);
+    ok(dia.map((t) => t.name).join(" ") === "Deeptone Flattone Meantone Pythagorean Parapyth Superpyth Ultrapyth" && dia.every((t) => t.lane === 0 && !t.mirrored),
+       "5L 2s's band is Deeptone to Ultrapyth in one lane", dia.map((t) => t.name).join(" "));
+    ok(Math.abs(dia[2].lo - 1200 * 11 / 19) < 1e-9 && dia[2].hi === 700 && Math.abs(dia[0].lo - 1200 * 4 / 7) < 1e-9 && dia[6].hi === 720,
+       "Meantone runs from 19-EDO's fifth to 12-EDO's; the band from 4\\7 to 3\\5");
+    {
+      const fourths = mosBoxes(4).find((b) => b.large === 5 && b.small === 2 && b.lo < 0.5);
+      const f = temperamentsIn(1200, fourths.lo * 1200, fourths.hi * 1200);
+      const mt = f.find((t) => t.name === "Meantone");
+      ok(f.length === 7 && f.every((t) => t.mirrored) && Math.abs(mt.lo - 500) < 1e-9 && Math.abs(mt.hi - 1200 * 8 / 19) < 1e-9 && mt.loLabel === "5\\12" && mt.hiLabel === "8\\19",
+         "on the side of fourths the same seven, mirrored: Meantone 5\\12 to 8\\19");
+    }
+    let laneBad = 0;
+    for (const b of mosBoxes(10)) {
+      const ts = temperamentsIn(1200, b.lo * 1200, b.hi * 1200);
+      for (const t of ts) if (ts.some((u) => u !== t && u.lane === t.lane && u.lo < t.hi - 1e-6 && t.lo < u.hi - 1e-6)) laneBad++;
+    }
+    ok(laneBad === 0, "no two overlapping temperaments share a lane, in any box to depth 10", String(laneBad));
     const all = edoGenerators(0, 1, 350);
     ok(all.length === 37329 && all.every((g) => g.steps > 0 && g.steps < g.edo) &&
        new Set(all.map((g) => g.steps / g.edo)).size === all.length,
