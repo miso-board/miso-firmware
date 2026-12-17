@@ -69,9 +69,16 @@ the arrow keys; and the MOS tree under it holds only the scales the EDO's own
 steps make (a box shows where some k\n lies strictly inside it, so both steps
 are whole steps of the EDO and neither is nothing; `mosBoxes(…, edo)` in
 `src/lib/mosTree.ts`), as deep as they go, up to 10. Clicking a box takes the
-step nearest the click inside it. A generator that shares a factor with the
-EDO (14\24) is kept as given, with a note that it reaches only some of the
-notes (12 of 24) and that reaching the rest is still to come. **MOS** is the
+step nearest the click inside it. A new EDO keeps the ruler's zoom and the
+selected scale, so a scale can be followed from EDO to EDO: the generator
+becomes the new EDO's step inside its box nearest the one last picked by hand
+(not the last EDO's, so it doesn't drift), and in an EDO without it the box is
+a gap in its row, still selected, the rest faded, until an EDO with it comes
+back round. A fixed-size **Coprime** indicator says whether the generator
+reaches every step: a generator that shares a factor with the EDO (14\24) is
+kept as given, "no · gcd 2", its tooltip saying it reaches only some of the
+notes (12 of 24) and that reaching the rest is still to come. The readouts
+beside it keep their widths, so nothing moves as the numbers change. **MOS** is the
 rest: a period (2/1, 1\2 to 1\7 of the octave, or 3/1 to 8/1), a generator on
 a ruler over the whole period or in cents, the step bar and the **MOS tree**
 around the ruler (below), a depth with − and + that names the scale it gives

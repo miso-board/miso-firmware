@@ -26,7 +26,7 @@
     nameOf, C4_PITCH, A4_PITCH, noteNameError, pitchOfName, type PG, namesDepth, namesScaleOf, withNamesDepth,
     xtTuning, EDO_LIMIT, type Period, type Tuning,
   } from "../lib/tuning";
-  import { edoDepth, gcd } from "../lib/mosTree";
+  import { edoDepth, edoSupport, gcd, type MosBox } from "../lib/mosTree";
   import {
     activePreset, updatePitchGenerator,
   } from "../lib/presets.svelte";
@@ -122,6 +122,7 @@
    * an EDO marker gives; and the depth, where a box in the tree was picked.
    */
   function setEdoGenerator(steps: number, edo: number, d?: number) {
+    aim = (steps / edo) * period;
     setTuning({ generator: { kind: "edo", steps, edo }, ...(d === undefined ? {} : { depth: d }) });
   }
 
@@ -133,6 +134,13 @@
   const edoRows = $derived(tuningEdo ? Math.max(1, edoDepth(tuningEdo.edo, MOS_DEPTHS)) : 0);
   // Where the generator does not reach every step: it shares a factor with the EDO.
   const edoFactor = $derived(tuningEdo ? gcd(tuningEdo.steps, tuningEdo.edo) : 1);
+
+  // The scale selected in the EDO tab's tree, kept through EDOs without it.
+  let edoSelection = $state<MosBox | null>(null);
+  // The generator, in cents, last picked by hand. Stepping through EDOs aims
+  // at this rather than at the last EDO's step, so the generator does not
+  // drift from EDO to EDO as each rounds the one before.
+  let aim: number | null = null;
 
   let edoDraft = $state("");
   let lastEdo: number | null | undefined = undefined;
@@ -149,10 +157,15 @@
   });
 
   /**
-   * An EDO of the octave, the generator its step nearest the one now: the
-   * nearest that keeps the scale played, where one does (31's 18\31 from
-   * 12's 7\12), else the nearest of any. On the same side of half the period
-   * as it was, so a fourth stays a fourth.
+   * An EDO of the octave, the generator one of its steps:
+   *
+   * - with a scale selected in the tree, the step nearest the aimed-for
+   *   generator inside that scale's box, at its depth, where the EDO has one
+   *   (5L 2s keeps 5L 2s from 12 to 31); where it has none, the step nearest
+   *   the aim, and the selection is kept for the next EDO that has it;
+   * - otherwise the nearest step that keeps the scale played, where one does
+   *   (31's 18\31 from 12's 7\12), else the nearest of any, on the same side
+   *   of half the period as it was, so a fourth stays a fourth.
    */
   function chooseEdo(raw: string) {
     const n = Math.round(Number(raw));
@@ -161,13 +174,25 @@
       return;
     }
     if (tuningEdo?.edo === n) return;
+    const box = edoSelection;
+    // The aim only while it still stands: a scale is selected, or the
+    // generator is still that EDO's step nearest it (not changed elsewhere).
+    const fresh = aim !== null && (box !== null || (tuningEdo !== null && Math.abs(generator - aim) <= period / (2 * tuningEdo.edo) + 1e-6));
+    const target = fresh ? aim! : generator;
+    const nearest = Math.min(n - 1, Math.max(1, Math.round((target / period) * n)));
+    if (box) {
+      const r = edoSupport(box, n);
+      const k = r ? Math.min(r.max, Math.max(r.min, nearest)) : nearest;
+      setTuning({ period: OCTAVE, generator: { kind: "edo", steps: k, edo: n }, ...(r ? { depth: box.depth } : {}) });
+      return;
+    }
     let k: number | null = null;
-    const xt = xtTuning(tuning);
+    const xt = xtTuning({ ...tuning, generator: { kind: "cents", cents: target } });
     if (xt) {
       const near = (scale && xt.nearestInEdo(n, "mos", scale)) ?? xt.nearestInEdo(n);
-      if (near) k = generator < period / 2 ? n - near.steps : near.steps;
+      if (near) k = target < period / 2 ? n - near.steps : near.steps;
     }
-    k ??= fifthSteps(n);
+    k ??= nearest;
     k = Math.min(n - 1, Math.max(1, k));
     setTuning({ period: OCTAVE, generator: { kind: "edo", steps: k, edo: n } });
   }
@@ -460,8 +485,20 @@
             onchange={() => commitStep(String(stepDraft))}
             aria-label="Generator in steps of the EDO"
           />
-          <span class="mono" style="color: var(--text-dim)">\{tuningEdo.edo} · {generator.toFixed(3)}¢</span>
+          <span class="mono gen-size" style="color: var(--text-dim)">\{tuningEdo.edo} · {generator.toFixed(3)}¢</span>
         </div>
+      </div>
+      <div
+        class="field"
+        title={edoFactor === 1
+          ? `${tuningEdo.steps}\\${tuningEdo.edo}: stacked, the generator reaches all ${tuningEdo.edo} notes.`
+          : `${tuningEdo.steps}\\${tuningEdo.edo} shares a factor of ${edoFactor} with ${tuningEdo.edo}: stacked, it reaches ${tuningEdo.edo / edoFactor} of the ${tuningEdo.edo} notes, the same as ${tuningEdo.steps / edoFactor}\\${tuningEdo.edo / edoFactor}. The keys play those; the other ${tuningEdo.edo - tuningEdo.edo / edoFactor} lie on ${edoFactor - 1} other chain${edoFactor > 2 ? "s" : ""} like it, a step of ${tuningEdo.edo} along, and reaching them is still to come.`}
+      >
+        Coprime
+        <span class="coprime mono text-sm normal-case tracking-normal" class:no={edoFactor > 1} aria-live="polite">
+          <span class="dot" aria-hidden="true"></span>
+          {edoFactor === 1 ? "yes" : `no · gcd ${edoFactor}`}
+        </span>
       </div>
       {@render depthField()}
       {@render namesField()}
@@ -469,26 +506,15 @@
   </div>
 
   {#if tuningEdo}
-    {#if edoFactor > 1}
-      <p class="note mb-3" style="border-color: var(--line); color: var(--text-dim)">
-        {tuningEdo.steps}\{tuningEdo.edo} shares a factor of {edoFactor} with {tuningEdo.edo}: stacked, it
-        reaches {tuningEdo.edo / edoFactor} of the {tuningEdo.edo} notes, the same as
-        {tuningEdo.steps / edoFactor}\{tuningEdo.edo / edoFactor}. The keys play those; the other
-        {tuningEdo.edo - tuningEdo.edo / edoFactor} lie on {edoFactor - 1 === 1 ? "another chain" : `${edoFactor - 1} other chains`}
-        like it, a step of {tuningEdo.edo} along, and reaching them is still to come.
-      </p>
-    {/if}
     {#if scale}
       <div class="mt-3">
         <ScaleBar {period} {generator} notes={scale.notes} depth={depth ?? 0} left={26} right={10} />
       </div>
     {/if}
-    {#key tuningEdo.edo}
-      <div class="mt-3">
-        <GeneratorRuler value={generator} max={period} depths={edoRows} {depth} edo={tuningEdo.edo}
-          onchange={setGenerator} onedo={setEdoGenerator} />
-      </div>
-    {/key}
+    <div class="mt-3">
+      <GeneratorRuler value={generator} max={period} depths={edoRows} {depth} edo={tuningEdo.edo}
+        onchange={setGenerator} onedo={setEdoGenerator} onselection={(b) => (edoSelection = b)} />
+    </div>
   {:else}
     <p class="note" style="border-color: var(--line); color: var(--text-dim)">
       This preset's tuning, {periodName(tuning.period)} with a {generator.toFixed(3)}¢ generator, is not
@@ -649,7 +675,9 @@
   }
   .edo:hover:not(:disabled) { border-color: var(--accent-dim); }
   .edo:disabled { opacity: 0.45; cursor: default; }
-  .depth { min-width: 9.5em; text-align: center; }
+  /* Fixed widths, so a readout that changes moves nothing beside it. */
+  .depth { width: 12em; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gen-size { display: inline-block; width: 15ch; white-space: nowrap; }
   .edo.selected { border-color: var(--accent); color: var(--text); }
   .edo .n { font-size: 24px; font-weight: 700; line-height: 1.1; color: var(--text); }
   .edo.selected .n { color: var(--accent); }
@@ -676,6 +704,23 @@
   }
   .tab:hover { color: var(--text); }
   .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+  /* Always the same size, so a generator or EDO that changes it moves nothing. */
+  .coprime {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    box-sizing: border-box;
+    width: 9.5em;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel-2);
+    color: var(--good);
+    white-space: nowrap;
+  }
+  .coprime.no { color: var(--warn); }
+  .coprime .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
   .link {
     font: inherit;
     color: var(--accent);

@@ -25,6 +25,10 @@
   // Given an `edo`, it is that EDO's ruler: a tick on each of its steps, every
   // pick snapped to the nearest (reported through `onedo`), the arrow keys a
   // step at a time, and only the scales its own generators make in the rows.
+  // A new `edo` keeps the view and the selected scale as they are, so a scale
+  // can be watched from EDO to EDO; in an EDO without it, its box is a gap in
+  // its row (it is not drawn) but stays selected, the rest still faded, until
+  // another is picked or it is let go.
 
   import { onMount, untrack } from "svelte";
   import {
@@ -53,8 +57,10 @@
     depths?: number;
     /** An EDO of the period, to make this its ruler (above); none for any generator. */
     edo?: number | null;
+    /** Told the selected scale's box whenever it changes, null when none is. */
+    onselection?: (box: MosBox | null) => void;
   }
-  let { value, max, onchange, onedo, depth = null, onselect, depths = 0, edo = null }: Props = $props();
+  let { value, max, onchange, onedo, depth = null, onselect, depths = 0, edo = null, onselection }: Props = $props();
   // The EDO as mosBoxes takes it.
   const only = $derived(edo ?? undefined);
 
@@ -173,12 +179,23 @@
     }
   });
 
+  $effect(() => {
+    onselection?.(selected);
+  });
+
   // A selected scale follows the generator: moved past either end of its box
   // (by dragging the ruler, the arrow keys or the cents box), the selection
   // passes to the box at the same depth that now holds it, with no glide. On
-  // a boundary itself, the equal-stepped scale between two, it stays.
+  // a boundary itself, the equal-stepped scale between two, it stays. Not
+  // when the EDO changes with it: the selection is kept through EDOs (above).
+  let followEdo = untrack(() => edo);
   $effect.pre(() => {
     const b = selected;
+    const e = edo;
+    if (e !== followEdo) {
+      followEdo = e;
+      return;
+    }
     if (!b || !(max > 0)) return;
     const f = value / max;
     if (f >= b.lo && f <= b.hi) return;
@@ -199,8 +216,17 @@
   // would, gliding to it; while the ruler is being dragged it changes without
   // a glide, and selects nothing if nothing was. A depth with no row lets go.
   let depthSeen: number | null | undefined = undefined;
+  let depthEdo = untrack(() => edo);
   $effect.pre(() => {
     const d = depth;
+    const e = edo;
+    // A depth that changes with the EDO (its scale stops sooner, or the
+    // selected scale's depth is taken up again) leaves the selection be.
+    if (e !== depthEdo) {
+      depthEdo = e;
+      depthSeen = d;
+      return;
+    }
     if (depthSeen === undefined || d === depthSeen) {
       depthSeen = d; // the first depth is only noted: nothing is selected on load
       return;
