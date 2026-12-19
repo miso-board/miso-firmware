@@ -6,7 +6,9 @@
   // where to start: a few equal divisions of the octave, each its diatonic
   // with sharps and flats, a button apiece. EDO starts from any equal division
   // of the octave: the generator is one of its steps, picked on a ruler of
-  // them, and the tree under it holds only the scales its own steps make. MOS
+  // them, and the tree under it holds only the scales its own steps make;
+  // where the EDO divides evenly, the octave can be cut into equal periods
+  // too, each a tree of its own drawn again across the octave. MOS
   // is everything else: the period, the generator on the ruler or in cents,
   // the whole tree of scales under it. None is a mode: all show and write the
   // same tuning, so a fifth dragged onto 31-EDO's in MOS lights the 31 button
@@ -26,6 +28,7 @@
     nameOf, C4_PITCH, A4_PITCH, noteNameError, pitchOfName, type PG, namesDepth, namesScaleOf, withNamesDepth,
     xtTuning, EDO_LIMIT, type Period, type Tuning,
   } from "../lib/tuning";
+  import { untrack } from "svelte";
   import { edoDepth, edoSupport, gcd, type MosBox } from "../lib/mosTree";
   import {
     activePreset, updatePitchGenerator,
@@ -108,6 +111,16 @@
     }
   });
 
+  /**
+   * A scale's signature across `periods` periods: 2L 2s for 1L 1s in each half
+   * of the octave, as the EDO tab's tree says it.
+   */
+  function signatureAcross(mos: NonNullable<typeof scale>, periods: number): string {
+    if (periods === 1) return scaleSignature(mos);
+    const s = mos.signature;
+    return s ? `${s.large * periods}L ${s.small * periods}s` : `${mos.notes * periods} notes, equal`;
+  }
+
   function setTuning(t: Partial<Tuning>) {
     updatePitchGenerator({ tuning: { ...tuning, ...t } });
   }
@@ -128,12 +141,79 @@
 
   // --- the EDO tab ---
 
-  // The tuning's EDO of the octave, as it was given: 14\24 stays 24 here.
-  const tuningEdo = $derived(octave && tuning.generator.kind === "edo" ? tuning.generator : null);
-  // Rows of the tree: as deep as the EDO's own scales go, up to the MOS tab's ten.
-  const edoRows = $derived(tuningEdo ? Math.max(1, edoDepth(tuningEdo.edo, MOS_DEPTHS)) : 0);
-  // Where the generator does not reach every step: it shares a factor with the EDO.
-  const edoFactor = $derived(tuningEdo ? gcd(tuningEdo.steps, tuningEdo.edo) : 1);
+  // The tuning's EDO of the octave, as it was given (14\24 stays 24 here),
+  // and the equal periods the octave is cut into: a generator of k steps of
+  // a period of m, the period 1\D of the octave, is k steps of D·m-EDO. The
+  // generator is a step of the first period, so k is under m.
+  const tuningEdo = $derived.by(() => {
+    const g = tuning.generator, p = tuning.period;
+    const periods = isOctave(p) ? 1 : p.kind === "division" ? p.parts : 0;
+    if (g.kind !== "edo" || periods === 0) return null;
+    return { edo: g.edo * periods, steps: g.steps, periods, perPeriod: g.edo };
+  });
+  // Rows of the tree: as deep as the period's own scales go, up to the MOS tab's ten.
+  const edoRows = $derived(tuningEdo ? Math.max(1, edoDepth(tuningEdo.perPeriod, MOS_DEPTHS)) : 0);
+  // Where the generator does not reach every step of its period: it shares a factor with its steps.
+  const edoFactor = $derived(tuningEdo ? gcd(tuningEdo.steps, tuningEdo.perPeriod) : 1);
+
+  // The most equal periods the octave is cut into, and the fewest steps one
+  // may have: a period of two steps or one has no scales worth a tree.
+  const MAX_PERIODS = 10;
+  const MIN_PERIOD_STEPS = 3;
+  /** The ways to cut n-EDO's octave into equal periods: the octave itself first, then 2, 3, … periods. */
+  function periodChoices(n: number): number[] {
+    const out = [1];
+    for (let d = 2; d <= MAX_PERIODS; d++) if (n % d === 0 && n / d >= MIN_PERIOD_STEPS) out.push(d);
+    return out;
+  }
+  const periodOptions = $derived(tuningEdo ? periodChoices(tuningEdo.edo) : [1]);
+  // The periods last chosen, kept through EDOs that cannot be cut so (13
+  // between 12 and 14 has only the octave) and taken up again by the next
+  // that can.
+  let wantPeriods = $state(1);
+  $effect(() => {
+    const d = tuningEdo?.periods ?? 1;
+    if (d > 1) untrack(() => (wantPeriods = d));
+  });
+  const periodOf = (d: number): Period => (d === 1 ? OCTAVE : { kind: "division", parts: d });
+  const mod = (a: number, b: number) => ((a % b) + b) % b;
+
+  /**
+   * The generator to aim at, in cents: the one last picked by hand while it
+   * still stands (a scale is selected, or the generator is still a step of
+   * the EDO nearest it, a whole number of periods aside), else the generator.
+   */
+  function aimed(): number {
+    if (aim === null) return generator;
+    if (edoSelection) return aim;
+    const half = tuningEdo ? 1200 / (2 * tuningEdo.edo) : 0;
+    const r = mod(aim - generator, period);
+    return Math.min(r, period - r) <= half + 1e-6 ? aim : generator;
+  }
+
+  /**
+   * The octave cut into `d` equal periods of the same EDO, the generator the
+   * step of one nearest the aim, taken within the period: 12's 7\12 is 1\12
+   * of a 600¢ period, and 7\12 again back on the octave. The aim stays as
+   * it was, so cycling through the periods comes back to where it began.
+   */
+  function setPeriods(d: number) {
+    if (!tuningEdo) return;
+    wantPeriods = d;
+    // The generator as it is becomes the aim, if no other stands, so the
+    // octave's 7\12 is still the aim three periods on.
+    aim = aimed();
+    const n = tuningEdo.edo, m = n / d, p = 1200 / d;
+    const k = Math.min(m - 1, Math.max(1, Math.round((mod(aim, p) / p) * m)));
+    setTuning({ period: periodOf(d), generator: { kind: "edo", steps: k, edo: m } });
+  }
+
+  function cyclePeriods(dir: -1 | 1) {
+    if (!tuningEdo) return;
+    const i = periodOptions.indexOf(tuningEdo.periods);
+    const len = periodOptions.length;
+    setPeriods(periodOptions[i < 0 ? 0 : (i + dir + len) % len]);
+  }
 
   // The scale selected in the EDO tab's tree, kept through EDOs without it.
   let edoSelection = $state<MosBox | null>(null);
@@ -157,7 +237,8 @@
   });
 
   /**
-   * An EDO of the octave, the generator one of its steps:
+   * An EDO of the octave, the generator one of its steps, cut into the
+   * periods last chosen where it can be (else the octave is the period):
    *
    * - with a scale selected in the tree, the step nearest the aimed-for
    *   generator inside that scale's box, at its depth, where the EDO has one
@@ -174,42 +255,49 @@
       return;
     }
     if (tuningEdo?.edo === n) return;
-    const box = edoSelection;
-    // The aim only while it still stands: a scale is selected, or the
-    // generator is still that EDO's step nearest it (not changed elsewhere).
-    const fresh = aim !== null && (box !== null || (tuningEdo !== null && Math.abs(generator - aim) <= period / (2 * tuningEdo.edo) + 1e-6));
-    const target = fresh ? aim! : generator;
-    const nearest = Math.min(n - 1, Math.max(1, Math.round((target / period) * n)));
+    const d = periodChoices(n).includes(wantPeriods) ? wantPeriods : 1;
+    const m = n / d, p = 1200 / d;
+    // The same period as now: the selected scale, and the scale played, still mean what they did.
+    const samePer = Math.abs(period - p) < 1e-6;
+    const box = samePer ? edoSelection : null;
+    const target = mod(aimed(), p);
+    const nearest = Math.min(m - 1, Math.max(1, Math.round((target / p) * m)));
     if (box) {
-      const r = edoSupport(box, n);
+      const r = edoSupport(box, m);
       const k = r ? Math.min(r.max, Math.max(r.min, nearest)) : nearest;
-      setTuning({ period: OCTAVE, generator: { kind: "edo", steps: k, edo: n }, ...(r ? { depth: box.depth } : {}) });
+      setTuning({ period: periodOf(d), generator: { kind: "edo", steps: k, edo: m }, ...(r ? { depth: box.depth } : {}) });
       return;
     }
     let k: number | null = null;
-    const xt = xtTuning({ ...tuning, generator: { kind: "cents", cents: target } });
-    if (xt) {
-      const near = (scale && xt.nearestInEdo(n, "mos", scale)) ?? xt.nearestInEdo(n);
-      if (near) k = target < period / 2 ? n - near.steps : near.steps;
+    const xt = samePer ? xtTuning({ ...tuning, period: periodOf(d), generator: { kind: "cents", cents: target } }) : null;
+    if (xt && target > 0) {
+      const near = (scale && xt.nearestInEdo(m, "mos", scale)) ?? xt.nearestInEdo(m);
+      if (near) k = target < p / 2 ? m - near.steps : near.steps;
     }
     k ??= nearest;
-    k = Math.min(n - 1, Math.max(1, k));
-    setTuning({ period: OCTAVE, generator: { kind: "edo", steps: k, edo: n } });
+    k = Math.min(m - 1, Math.max(1, k));
+    setTuning({ period: periodOf(d), generator: { kind: "edo", steps: k, edo: m } });
   }
 
+  /**
+   * One division more or fewer; with the octave cut into periods, as many as
+   * there are periods, to the next EDO cut the same way (12, 14, 16 for two),
+   * so a scale selected in the tree is kept from one to the next.
+   */
+  const edoStride = $derived(tuningEdo?.periods ?? 1);
   function stepEdo(dir: -1 | 1) {
-    const n = (tuningEdo?.edo ?? (Number(edoDraft) || 12)) + dir;
+    const n = (tuningEdo?.edo ?? (Number(edoDraft) || 12)) + dir * edoStride;
     edoDraft = String(n);
     chooseEdo(edoDraft);
   }
 
   function commitStep(raw: string) {
     const k = Math.round(Number(raw));
-    if (!tuningEdo || !Number.isFinite(k) || k < 1 || k >= tuningEdo.edo) {
+    if (!tuningEdo || !Number.isFinite(k) || k < 1 || k >= tuningEdo.perPeriod) {
       stepDraft = tuningEdo ? String(tuningEdo.steps) : "";
       return;
     }
-    setEdoGenerator(k, tuningEdo.edo);
+    setEdoGenerator(k, tuningEdo.perPeriod);
   }
 
   /** A generator in cents, kept strictly inside the period. */
@@ -348,7 +436,7 @@
     {/each}
   </div>
 
-  {#snippet depthField()}
+  {#snippet depthField(periods: number)}
     <div class="field">
       Depth
       <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
@@ -360,7 +448,7 @@
         >−</button>
         <span class="mono depth" aria-live="polite">
           {#if depth !== null && scale}
-            {depth} · {scaleSignature(scale)}
+            {depth} · {signatureAcross(scale, periods)}
           {:else}
             —
           {/if}
@@ -375,7 +463,7 @@
     </div>
   {/snippet}
 
-  {#snippet namesField()}
+  {#snippet namesField(periods: number)}
     <div
       class="field"
       title="The scale whose letters name the notes. The diatonic, where the tuning has one, so a pentatonic or a 12-note scale is spelled C D E … with sharps and flats; otherwise the scale played. Step it to read the scale in its parent's or a child's letters. Only the names change: the colours still follow the scale played."
@@ -390,7 +478,7 @@
         >−</button>
         <span class="mono depth" aria-live="polite">
           {#if names !== null && namesScale}
-            {names} · {scaleSignature(namesScale)}
+            {names} · {signatureAcross(namesScale, periods)}
           {:else}
             —
           {/if}
@@ -454,7 +542,12 @@
     <div class="field">
       EDO
       <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
-        <button class="btn" aria-label="One fewer division" disabled={(tuningEdo?.edo ?? 3) <= 2} onclick={() => stepEdo(-1)}>−</button>
+        <button
+          class="btn"
+          aria-label={edoStride > 1 ? `${edoStride} fewer divisions, keeping ${edoStride} periods` : "One fewer division"}
+          disabled={(tuningEdo?.edo ?? 3) - edoStride < (edoStride > 1 ? edoStride * MIN_PERIOD_STEPS : 2)}
+          onclick={() => stepEdo(-1)}
+        >−</button>
         <input
           class="btn mono"
           style="width: 72px"
@@ -466,7 +559,12 @@
           onchange={() => chooseEdo(String(edoDraft))}
           aria-label="Equal divisions of the octave"
         />
-        <button class="btn" aria-label="One more division" disabled={(tuningEdo?.edo ?? 0) >= EDO_LIMIT} onclick={() => stepEdo(1)}>+</button>
+        <button
+          class="btn"
+          aria-label={edoStride > 1 ? `${edoStride} more divisions, keeping ${edoStride} periods` : "One more division"}
+          disabled={(tuningEdo?.edo ?? 0) + edoStride > EDO_LIMIT}
+          onclick={() => stepEdo(1)}
+        >+</button>
       </div>
     </div>
 
@@ -479,7 +577,7 @@
             style="width: 72px"
             type="number"
             min="1"
-            max={tuningEdo.edo - 1}
+            max={tuningEdo.perPeriod - 1}
             step="1"
             bind:value={stepDraft}
             onchange={() => commitStep(String(stepDraft))}
@@ -488,11 +586,26 @@
           <span class="mono gen-size" style="color: var(--text-dim)">\{tuningEdo.edo} · {generator.toFixed(3)}¢</span>
         </div>
       </div>
+      {@const m = tuningEdo.perPeriod}
+      {@const each = tuningEdo.periods > 1 ? " of each period" : ""}
+      <div
+        class="field"
+        title={tuningEdo.periods === 1
+          ? "The octave as one period, or cut into equal periods of the EDO's steps (up to 10, each at least 3 steps): the tree is then a period's, drawn again in each across the octave."
+          : `The octave cut into ${tuningEdo.periods} periods of ${m} steps, ${period.toFixed(3)}¢ each: the generator is a step of one, and the tree is a period's, drawn again in each.`}
+      >
+        Periods
+        <div class="flex items-center gap-1.5 text-sm normal-case tracking-normal">
+          <button class="btn" aria-label="Fewer periods" disabled={periodOptions.length < 2} onclick={() => cyclePeriods(-1)}>‹</button>
+          <span class="mono periods" aria-live="polite">{tuningEdo.periods} × {m} steps</span>
+          <button class="btn" aria-label="More periods" disabled={periodOptions.length < 2} onclick={() => cyclePeriods(1)}>›</button>
+        </div>
+      </div>
       <div
         class="field"
         title={edoFactor === 1
-          ? `${tuningEdo.steps}\\${tuningEdo.edo}: stacked, the generator reaches all ${tuningEdo.edo} notes.`
-          : `${tuningEdo.steps}\\${tuningEdo.edo} shares a factor of ${edoFactor} with ${tuningEdo.edo}: stacked, it reaches ${tuningEdo.edo / edoFactor} of the ${tuningEdo.edo} notes, the same as ${tuningEdo.steps / edoFactor}\\${tuningEdo.edo / edoFactor}. The keys play those; the other ${tuningEdo.edo - tuningEdo.edo / edoFactor} lie on ${edoFactor - 1} other chain${edoFactor > 2 ? "s" : ""} like it, a step of ${tuningEdo.edo} along, and reaching them is still to come.`}
+          ? `${tuningEdo.steps}\\${tuningEdo.edo}: stacked, the generator reaches all ${m} notes${each}.`
+          : `${tuningEdo.steps}\\${tuningEdo.edo} shares a factor of ${edoFactor} with the ${m} steps${each}: stacked, it reaches ${m / edoFactor} of those ${m} notes, the same as ${tuningEdo.steps / edoFactor}\\${m / edoFactor} of the period. The keys play those; the other ${m - m / edoFactor} lie on ${edoFactor - 1} other chain${edoFactor > 2 ? "s" : ""} like it, a step along, and reaching them is still to come.`}
       >
         Coprime
         <span class="coprime mono text-sm normal-case tracking-normal" class:no={edoFactor > 1} aria-live="polite">
@@ -500,21 +613,24 @@
           {edoFactor === 1 ? "yes" : `no · gcd ${edoFactor}`}
         </span>
       </div>
-      {@render depthField()}
-      {@render namesField()}
+      {@render depthField(tuningEdo.periods)}
+      {@render namesField(tuningEdo.periods)}
     {/if}
   </div>
 
   {#if tuningEdo}
     {#if scale}
       <div class="mt-3">
-        <ScaleBar {period} {generator} notes={scale.notes} depth={depth ?? 0} left={26} right={10} />
+        <ScaleBar {period} {generator} notes={scale.notes} depth={depth ?? 0} repeat={tuningEdo.periods} left={26} right={10} />
       </div>
     {/if}
-    <div class="mt-3">
-      <GeneratorRuler value={generator} max={period} depths={edoRows} {depth} edo={tuningEdo.edo}
-        onchange={setGenerator} onedo={setEdoGenerator} onselection={(b) => (edoSelection = b)} />
-    </div>
+    <!-- A new tree for new periods: the old one's view and selection were of another period. -->
+    {#key tuningEdo.periods}
+      <div class="mt-3">
+        <GeneratorRuler value={generator} max={1200} periods={tuningEdo.periods} depths={edoRows} {depth} edo={tuningEdo.edo}
+          onchange={setGenerator} onedo={setEdoGenerator} onselection={(b) => (edoSelection = b)} />
+      </div>
+    {/key}
   {:else}
     <p class="note" style="border-color: var(--line); color: var(--text-dim)">
       This preset's tuning, {periodName(tuning.period)} with a {generator.toFixed(3)}¢ generator, is not
@@ -544,8 +660,8 @@
       </select>
     </label>
 
-    {@render depthField()}
-    {@render namesField()}
+    {@render depthField(1)}
+    {@render namesField(1)}
   </div>
 
   {#if scale}
@@ -678,6 +794,7 @@
   /* Fixed widths, so a readout that changes moves nothing beside it. */
   .depth { width: 12em; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .gen-size { display: inline-block; width: 15ch; white-space: nowrap; }
+  .periods { display: inline-block; width: 15ch; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .edo.selected { border-color: var(--accent); color: var(--text); }
   .edo .n { font-size: 24px; font-weight: 700; line-height: 1.1; color: var(--text); }
   .edo.selected .n { color: var(--accent); }

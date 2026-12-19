@@ -78,8 +78,24 @@ back round. A fixed-size **Coprime** indicator says whether the generator
 reaches every step: a generator that shares a factor with the EDO (14\24) is
 kept as given, "no · gcd 2", its tooltip saying it reaches only some of the
 notes (12 of 24) and that reaching the rest is still to come. The readouts
-beside it keep their widths, so nothing moves as the numbers change. **MOS** is the
-rest: a period (2/1, 1\2 to 1\7 of the octave, or 3/1 to 8/1), a generator on
+beside it keep their widths, so nothing moves as the numbers change.
+**Periods** (‹ and ›) cuts the octave into equal periods of the EDO's steps:
+each way it divides into at most 10, each of at least 3 steps (12: 1 × 12,
+2 × 6, 3 × 4, 4 × 3; not 6 × 2), the octave first. The generator is then a
+step of one period (k under its m steps, still written k\n of the octave),
+the tree is that period's, drawn again in each across the whole 0–1200¢
+ruler, and the boxes say their steps across the octave (2L 4s for 1L 2s a
+period; the catalogue's names are of one-period scales, so these have none).
+The marker, the step bar and the EDO's step labels repeat in every period;
+a step or box picked in any of them is the same generator, a box framing the
+copy clicked. Cycling keeps the generator last aimed at (7\12 is 1\12 in a
+600¢ period, and 7\12 again back on the octave). While cut, − and + step by
+the number of periods, to the next EDO cut the same way (12, 14, 16 for
+two), so a selected scale is kept as above; a typed EDO that cannot be cut
+so has the octave as its period, and the next that can takes the periods up
+again. A new number of periods starts the tree afresh, as its scales are
+another period's. **MOS** is the
+rest: a period (2/1, 1\2 to 1\10 of the octave, or 3/1 to 8/1), a generator on
 a ruler over the whole period or in cents, the step bar and the **MOS tree**
 around the ruler (below), a depth with − and + that names the scale it gives
 ("5L 2s", "12 notes, equal"), and the names. All three show and write the

@@ -401,7 +401,7 @@ export function noteName(p: Pitch): string {
  */
 export type Period =
   | { kind: "ratio"; ratio: number } // ratio:1, from 2 (the octave) to 8
-  | { kind: "division"; parts: number }; // 1\parts of the octave, from 2 to 7
+  | { kind: "division"; parts: number }; // 1\parts of the octave, from 2 to 10
 
 /**
  * The generator: the interval that, stacked, makes the scale. Either exactly
@@ -441,7 +441,7 @@ export { MAX_DEPTH };
 /** The periods offered: the octave, equal parts of it, then wider ratios. */
 export const PERIODS: readonly Period[] = [
   OCTAVE,
-  ...[2, 3, 4, 5, 6, 7].map((parts) => ({ kind: "division" as const, parts })),
+  ...[2, 3, 4, 5, 6, 7, 8, 9, 10].map((parts) => ({ kind: "division" as const, parts })),
   ...[3, 4, 5, 6, 7, 8].map((ratio) => ({ kind: "ratio" as const, ratio })),
 ];
 
@@ -576,8 +576,8 @@ export function normaliseTuning(raw: any): Tuning {
 export function tuningError(t: Tuning): string | null {
   const per = t.period;
   if (per.kind === "ratio" ? !(Number.isInteger(per.ratio) && per.ratio >= 2 && per.ratio <= 8)
-                           : !(Number.isInteger(per.parts) && per.parts >= 2 && per.parts <= 7)) {
-    return "The period must be 2/1 to 8/1, or 1\\2 to 1\\7 of the octave.";
+                           : !(Number.isInteger(per.parts) && per.parts >= 2 && per.parts <= 10)) {
+    return "The period must be 2/1 to 8/1, or 1\\2 to 1\\10 of the octave.";
   }
   const g = t.generator;
   if (g.kind === "edo") {

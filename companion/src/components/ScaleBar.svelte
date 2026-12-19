@@ -25,11 +25,16 @@
     notes: number;
     /** The depth heard. */
     depth: number;
+    /**
+     * How many periods the bar spans: the period's steps drawn again in each,
+     * to line up with a ruler of the whole octave cut into equal periods.
+     */
+    repeat?: number;
     /** Margins to line the bar up with the ruler underneath, in px. */
     left?: number;
     right?: number;
   }
-  let { period, generator, notes, depth, left = 0, right = 0 }: Props = $props();
+  let { period, generator, notes, depth, repeat = 1, left = 0, right = 0 }: Props = $props();
 
   let light = $state(false);
   onMount(() => {
@@ -67,7 +72,8 @@
 
   // Labels only where there is room: a step under about 2.2% of the period is
   // left blank (at 500px, 11px).
-  const labelled = (s: { cents: number }) => s.cents / period > 0.022;
+  const labelled = (s: { cents: number }) => s.cents / (period * repeat) > 0.022;
+  const shown = $derived(repeat > 1 ? Array.from({ length: repeat }, () => steps).flat() : steps);
 </script>
 
 <div style="padding-left: {left}px; padding-right: {right}px">
@@ -76,7 +82,7 @@
     role="img"
     aria-label="{notes}-note scale, steps {steps.map((s) => (s.large ? 'L' : 's')).join('')}"
   >
-    {#each steps as s, i (i)}
+    {#each shown as s, i (i)}
       <div
         class="step"
         style="flex: {s.cents} 0 0; background: {s.large ? colours.large : colours.small}; color: {boxText(light)}"

@@ -29,6 +29,12 @@
   // can be watched from EDO to EDO; in an EDO without it, its box is a gap in
   // its row (it is not drawn) but stays selected, the rest still faded, until
   // another is picked or it is let go.
+  //
+  // Given `periods` too, the octave is cut into that many equal periods of
+  // the EDO, each edo/periods steps: the generator is a step of one period,
+  // the tree is that period's, and it is drawn again in every period across
+  // the ruler, as the scale repeats. The marker shows in each, and a step or
+  // box picked in any period is the same generator, a step of the first.
 
   import { onMount, untrack } from "svelte";
   import {
@@ -59,22 +65,41 @@
     edo?: number | null;
     /** Told the selected scale's box whenever it changes, null when none is. */
     onselection?: (box: MosBox | null) => void;
+    /**
+     * With an `edo`, how many equal periods `max` is cut into (above): the
+     * generator, `value`, is then a step of one, and `onedo` is told steps of
+     * edo/periods. 1, the whole of `max` one period, unless given.
+     */
+    periods?: number;
   }
-  let { value, max, onchange, onedo, depth = null, onselect, depths = 0, edo = null, onselection }: Props = $props();
-  // The EDO as mosBoxes takes it.
-  const only = $derived(edo ?? undefined);
+  let { value, max, onchange, onedo, depth = null, onselect, depths = 0, edo = null, onselection, periods = 1 }: Props = $props();
+  // The period, in cents, and its steps: the whole ruler and the EDO, unless cut.
+  const per = $derived(max / periods);
+  const perSteps = $derived(edo ? edo / periods : 0);
+  // The EDO as mosBoxes takes it: the period's steps.
+  const only = $derived(edo ? perSteps : undefined);
 
-  /** The step of the EDO nearest `cents`, never 0 or the period. */
+  /**
+   * The step of the period nearest `cents`, never 0 or the period: the EDO's
+   * nearest step, taken within its period. On a period's edge itself, the
+   * step next to it on the side `cents` is.
+   */
   function edoStep(cents: number): number {
-    const n = edo!;
-    return Math.min(n - 1, Math.max(1, Math.round((cents / max) * n)));
+    const n = edo!, m = perSteps;
+    const s = Math.round((cents / max) * n);
+    const k = ((s % m) + m) % m;
+    if (k !== 0) return k;
+    return (cents / max) * n < s ? m - 1 : 1;
   }
 
   /** A generator picked at `cents`: as it is, or on an EDO's ruler at the nearest step. */
   function pick(cents: number) {
-    if (edo) onedo?.(edoStep(cents), edo);
+    if (edo) onedo?.(edoStep(cents), perSteps);
     else onchange(cents);
   }
+
+  /** The generator's step of the period. */
+  const nowStep = () => Math.round((value / per) * perSteps);
 
   const MARKS_H = 15; // room under the ruler for the EDO markers' labels
   const MAX_EDO_DEFAULT = 53;
@@ -136,7 +161,8 @@
   let drawnTemps: { t: PlacedTemperament; x0: number; x1: number; y: number }[] = [];
   let overTemp = $state<PlacedTemperament | null>(null);
   function placedIn(b: MosBox) {
-    return temperamentsIn(max, b.lo * max, b.hi * max);
+    // The named temperaments are all of the octave.
+    return periods > 1 ? [] : temperamentsIn(max, b.lo * max, b.hi * max);
   }
   /** The room to open over the rows for a box: enough for its band's lanes. */
   function gapFor(b: MosBox) {
@@ -165,7 +191,7 @@
   // The pending frames of the view's glide and the gap's (below), if running.
   const viewGlide = { id: 0 }, gapGlide = { id: 0 };
   // The boxes as last drawn, for finding the one under the pointer.
-  let drawn: { box: MosBox; x0: number; x1: number; y: number }[] = [];
+  let drawn: { box: MosBox; tile: number; x0: number; x1: number; y: number }[] = [];
 
   $effect.pre(() => {
     if (viewOf !== max) {
@@ -197,7 +223,7 @@
       return;
     }
     if (!b || !(max > 0)) return;
-    const f = value / max;
+    const f = value / per;
     if (f >= b.lo && f <= b.hi) return;
     const next = mosBoxes(b.depth, f, f, 0, only).find((n) => n.depth === b.depth && n.lo <= f && f <= n.hi);
     if (next) {
@@ -241,7 +267,7 @@
       return;
     }
     if (dragging && !selected) return;
-    const b = boxHolding(d, value / max);
+    const b = boxHolding(d, value / per);
     if (!b && edo) {
       deselect(); // an EDO's generator at a depth its scale stopped short of
       return;
@@ -296,6 +322,12 @@
   // Box colours by how many large steps: the 1L scales down the edges in one
   // colour, the 2L in another, and so on.
   const hueOf = (b: MosBox) => hueOfLarge(b.large);
+
+  // A box's steps across the whole ruler: its period's, once a period. The
+  // catalogue's names are of scales with one period to the octave, so a
+  // scale of several has none.
+  const sigOf = (b: MosBox) => signatureOf({ large: b.large * periods, small: b.small * periods });
+  const nameOf = (b: MosBox) => (periods > 1 ? undefined : mosInfo(b)?.name);
 
   function draw() {
     const ctx = canvas?.getContext("2d");
@@ -391,7 +423,7 @@
     // Ratios show with no scale selected too, across the whole view, without
     // step sizes.
     drawnMarks = [];
-    if (edo) drawEdoTicks(ctx, edo, bodyH, token("--accent"));
+    if (edo) drawEdoTicks(ctx, edo, bodyH, token("--accent"), text);
     if (selected || (markerKind === "ratio" && depths > 0) || edo) {
       const sel = selected;
       ctx.font = `10px ${MONO}`;
@@ -403,7 +435,7 @@
       const eps = 1e-9;
       const candidates: { cents: number; label: string; sub: string; pick: () => void; colour?: string }[] =
         from > to ? []
-        : edo ? edoMarks(edo, from, to, sel)
+        : edo ? edoMarks(from, to, sel)
         : markerKind === "metal"
           ? (sel ? METALLIC_MEANS : []).map((mean) => {
               const cents = generatorForRatio(sel!, mean.value) * max;
@@ -470,8 +502,10 @@
 
     // The marker: a triangle whose tip rests on the ruler's top edge, and a
     // line from that tip down across the ruler and every row of scales.
-    if (value >= view.lo && value <= view.hi) {
-      const mx = xOf(value);
+    for (let j = 0; j < periods; j++) {
+      const at = value + j * per;
+      if (at < view.lo || at > view.hi) continue;
+      const mx = xOf(at);
       ctx.fillStyle = marker;
       ctx.strokeStyle = marker;
       ctx.beginPath();
@@ -493,19 +527,24 @@
    * inside the selected scale's box (with its steps there, L:s), then the
    * rest, so where labels would overlap the ones that matter keep theirs.
    */
-  function edoMarks(n: number, from: number, to: number, sel: MosBox | null) {
-    const k0 = Math.max(1, Math.ceil(from * n - 1e-9)), k1 = Math.min(n - 1, Math.floor(to * n + 1e-9));
-    const inBox = sel ? edoSupport(sel, n) : null;
-    const now = Math.round((value / max) * n);
+  function edoMarks(from: number, to: number, sel: MosBox | null) {
+    const n = edo!, m = perSteps;
+    const s0 = Math.max(1, Math.ceil(from * n - 1e-9)), s1 = Math.min(n - 1, Math.floor(to * n + 1e-9));
+    const inBox = sel ? edoSupport(sel, m) : null;
+    const now = nowStep();
     const marks: { cents: number; label: string; sub: string; pick: () => void; rank: number }[] = [];
-    for (let k = k0; k <= k1; k++) {
+    for (let s = s0; s <= s1; s++) {
+      // A step of the EDO, and the generator it is: the same step of the
+      // first period. A period's edge is none.
+      const k = s % m;
+      if (k === 0) continue;
       const inside = inBox !== null && k >= inBox.min && k <= inBox.max;
-      const sizes = inside ? stepSizes(sel!, { steps: k, edo: n }) : null;
+      const sizes = inside ? stepSizes(sel!, { steps: k, edo: m }) : null;
       marks.push({
-        cents: (k / n) * max,
-        label: `${k}\\${n}`,
+        cents: (s / n) * max,
+        label: `${s}\\${n}`,
         sub: sizes ? `${sizes.large}:${sizes.small}` : "",
-        pick: () => onedo?.(k, n),
+        pick: () => onedo?.(k, m),
         rank: k === now ? 0 : inside ? 1 : 2,
       });
     }
@@ -513,7 +552,24 @@
   }
 
   /** A short tick up from the ruler's bottom edge on every step of the EDO in view, where they are far enough apart to see. */
-  function drawEdoTicks(ctx: CanvasRenderingContext2D, n: number, bodyH: number, colour: string) {
+  function drawEdoTicks(ctx: CanvasRenderingContext2D, n: number, bodyH: number, colour: string, edge: string) {
+    // The periods' edges, where there are several: a tick down from the top
+    // edge, as long as the labelled gradations'.
+    if (periods > 1) {
+      ctx.save();
+      ctx.strokeStyle = edge;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let j = 1; j < periods; j++) {
+        const c = j * per;
+        if (c < view.lo || c > view.hi) continue;
+        const x = Math.round(xOf(c));
+        ctx.moveTo(x, RULER_TOP);
+        ctx.lineTo(x, RULER_BOTTOM);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
     const pxPerStep = (plotW() / (view.hi - view.lo)) * (max / n);
     if (pxPerStep < 3) return;
     const k0 = Math.max(1, Math.ceil((view.lo / max) * n)), k1 = Math.min(n - 1, Math.floor((view.hi / max) * n));
@@ -582,8 +638,15 @@
   function drawTree(ctx: CanvasRenderingContext2D, dim: string, text: string, light: boolean) {
     const span = view.hi - view.lo;
     const right = LEFT + plotW();
-    // Only boxes at least half a pixel wide are walked to.
-    const boxes = mosBoxes(depths, view.lo / max, view.hi / max, (0.5 * span) / plotW() / max, only);
+    // Only boxes at least half a pixel wide are walked to: in each period in
+    // view, the period's tree, in that period's part of the view.
+    const minWidth = (0.5 * span) / plotW() / per;
+    const tiles: { box: MosBox; tile: number }[] = [];
+    for (let j = Math.max(0, Math.floor(view.lo / per)); j < periods && j * per <= view.hi; j++) {
+      const from = Math.max(0, view.lo / per - j), to = Math.min(1, view.hi / per - j);
+      if (from > to) continue;
+      for (const box of mosBoxes(depths, from, to, minWidth, only)) tiles.push({ box, tile: j });
+    }
     drawn = [];
 
     // Depth numbers in the left margin.
@@ -599,18 +662,18 @@
     ctx.clip();
     // A box's range to a tenth of a cent, or finer as the view narrows.
     const rangeStep = Math.max(Math.min(0.1, span / 1000), 0.001);
-    for (const b of boxes) {
-      const x0 = xOf(b.lo * max), x1 = xOf(b.hi * max);
+    for (const { box: b, tile } of tiles) {
+      const x0 = xOf((tile + b.lo) * per), x1 = xOf((tile + b.hi) * per);
       if (x1 - x0 < 0.5 || x1 < LEFT || x0 > right) continue;
       const y = rowY(b.depth);
-      drawn.push({ box: b, x0, x1, y });
+      drawn.push({ box: b, tile, x0, x1, y });
       ctx.globalAlpha = selected && !same(b, selected) ? FADED : 1;
       const h = hueOf(b);
       // The selected box is one colour from its soft child's to its hard
       // child's, by where the generator is across it; the step bar's large
       // step is the same.
       ctx.fillStyle = selected && same(b, selected)
-        ? hardnessFill(b.large, b.small, hardness(b, value / max), light)
+        ? hardnessFill(b.large, b.small, hardness(b, value / per), light)
         : boxFill(h, light);
       ctx.fillRect(x0, y, x1 - x0, ROW_H);
       if (x1 - x0 >= 3) {
@@ -618,20 +681,18 @@
         ctx.lineWidth = 1;
         ctx.strokeRect(Math.round(x0) + 0.5, y + 0.5, Math.max(0, Math.round(x1) - Math.round(x0) - 1), ROW_H - 1);
       }
-      label(ctx, b, x0, x1, y, light, rangeStep);
+      label(ctx, b, tile, x0, x1, y, light, rangeStep);
     }
     ctx.globalAlpha = 1;
     if (selected) {
-      const hit = drawn.find((d) => same(d.box, selected!));
-      if (hit) {
+      for (const hit of drawn.filter((d) => same(d.box, selected!))) {
         ctx.strokeStyle = text;
         ctx.lineWidth = 2;
         ctx.strokeRect(hit.x0 + 1, hit.y + 1, Math.max(1, hit.x1 - hit.x0 - 2), ROW_H - 2);
       }
     }
     if (hovered && !(selected && same(hovered, selected))) {
-      const hit = drawn.find((d) => same(d.box, hovered!));
-      if (hit) {
+      for (const hit of drawn.filter((d) => same(d.box, hovered!))) {
         ctx.strokeStyle = selected ? dim : text;
         ctx.lineWidth = 2;
         ctx.strokeRect(hit.x0 + 1, hit.y + 1, Math.max(1, hit.x1 - hit.x0 - 2), ROW_H - 2);
@@ -642,16 +703,16 @@
 
   /** Steps, then name, then the generators spanned: as much as the box has room for. */
   function label(
-    ctx: CanvasRenderingContext2D, b: MosBox, x0: number, x1: number, y: number, light: boolean, rangeStep: number,
+    ctx: CanvasRenderingContext2D, b: MosBox, tile: number, x0: number, x1: number, y: number, light: boolean, rangeStep: number,
   ) {
     // Centred in the part of the box that is in view.
     const vx0 = Math.max(x0, LEFT), vx1 = Math.min(x1, LEFT + plotW());
     const room = vx1 - vx0 - 6;
     if (room < 10) return;
-    const sig = signatureOf(b);
-    const name = mosInfo(b)?.name;
+    const sig = sigOf(b);
+    const name = nameOf(b);
     const full = name ? `${sig} (${name})` : sig;
-    const range = `${fmt(b.lo * max, rangeStep)}–${fmt(b.hi * max, rangeStep)}`;
+    const range = `${fmt((tile + b.lo) * per, rangeStep)}–${fmt((tile + b.hi) * per, rangeStep)}`;
     const cx = (vx0 + vx1) / 2;
     ctx.fillStyle = boxText(light);
     ctx.textAlign = "center";
@@ -685,6 +746,7 @@
     void maxEdo;
     void markerKind;
     void edo;
+    void periods;
     void width;
     void themeTick;
     void depths;
@@ -782,10 +844,16 @@
    * the edges: a box near an end slides only as far as the zoom so far lets
    * it, and ends as near the middle as it goes.
    */
-  function select(b: MosBox) {
+  function select(b: MosBox, tile = nearestTile(b)) {
     selected = b;
     moveGap(gapFor(b), SELECT_MS);
-    frame(b.lo * max, b.hi * max);
+    frame((tile + b.lo) * per, (tile + b.hi) * per);
+  }
+
+  /** Of a box's copies, one a period, the one nearest the middle of the view. */
+  function nearestTile(b: MosBox): number {
+    const c = (view.lo + view.hi) / 2 / per - (b.lo + b.hi) / 2;
+    return Math.min(periods - 1, Math.max(0, Math.round(c)));
   }
 
   /**
@@ -862,9 +930,9 @@
   const inGap = (y: number) => selected !== null && y >= RULER_BOTTOM + marksH && y < treeTop;
 
   /** The box under a point on the canvas, if any. */
-  function boxAt(x: number, y: number): MosBox | null {
+  function boxAt(x: number, y: number): { box: MosBox; tile: number } | null {
     if (depths === 0 || y < treeTop) return null;
-    return drawn.find((d) => y >= d.y && y < d.y + ROW_H && x >= d.x0 && x < d.x1)?.box ?? null;
+    return drawn.find((d) => y >= d.y && y < d.y + ROW_H && x >= d.x0 && x < d.x1) ?? null;
   }
 
   function onDown(e: PointerEvent) {
@@ -892,14 +960,15 @@
     // In the rows of scales a click on a box sets the generator and selects
     // the scale; anywhere else there does nothing.
     if (depths > 0 && localY(e.clientY) >= treeTop - TREE_GAP / 2) {
-      const b = boxAt(localX(e.clientX), localY(e.clientY));
-      if (b) {
+      const hit = boxAt(localX(e.clientX), localY(e.clientY));
+      if (hit) {
+        const b = hit.box;
         // Selected first, so the depth this sets finds it already chosen.
-        select(b);
+        select(b, hit.tile);
         if (edo) {
           // The step nearest the click that is inside the box.
-          const r = edoSupport(b, edo)!;
-          onedo?.(Math.min(r.max, Math.max(r.min, edoStep(centsAt(e.clientX)))), edo, b.depth);
+          const r = edoSupport(b, perSteps)!;
+          onedo?.(Math.min(r.max, Math.max(r.min, edoStep(centsAt(e.clientX)))), perSteps, b.depth);
         } else if (onselect) onselect(centsAt(e.clientX), b.depth);
         else onchange(centsAt(e.clientX));
       }
@@ -926,12 +995,14 @@
     overGap = !t && inGap(localY(e.clientY));
     overMark = markAt(localX(e.clientX), localY(e.clientY)) !== null;
     if (t) return;
-    const b = boxAt(localX(e.clientX), localY(e.clientY));
+    const hit = boxAt(localX(e.clientX), localY(e.clientY));
+    const b = hit?.box ?? null;
     if (b === hovered || (b && hovered && same(b, hovered))) return;
     hovered = b;
-    const name = b && mosInfo(b)?.name;
+    const name = b && nameOf(b);
     canvas.title = b
-      ? `${signatureOf(b)}${name ? ` (${name})` : ""}, depth ${b.depth}: ${(b.lo * max).toFixed(3)}¢ to ${(b.hi * max).toFixed(3)}¢`
+      ? `${sigOf(b)}${name ? ` (${name})` : ""}, depth ${b.depth}: ${(b.lo * per).toFixed(3)}¢ to ${(b.hi * per).toFixed(3)}¢` +
+        `${periods > 1 ? ` of each ${per.toFixed(3)}¢ period` : ""}`
       : "";
   }
   function onUp(e: PointerEvent) {
@@ -965,7 +1036,7 @@
       : e.key === "ArrowLeft" || e.key === "ArrowDown" ? -1 : 0;
     if (dir === 0) return;
     e.preventDefault();
-    if (edo) onedo?.(Math.min(edo - 1, Math.max(1, Math.round((value / max) * edo) + dir)), edo);
+    if (edo) onedo?.(Math.min(perSteps - 1, Math.max(1, nowStep() + dir)), perSteps);
     else onchange(clamp(value + dir * (e.shiftKey ? 1 : 0.1)));
   }
 
@@ -982,7 +1053,7 @@
   aria-valuemin={0}
   aria-valuemax={max}
   aria-valuenow={value}
-  aria-valuetext={edo ? `${Math.round((value / max) * edo)} steps of ${edo}, ${value.toFixed(3)} cents` : `${value.toFixed(3)} cents`}
+  aria-valuetext={edo ? `${nowStep()} steps of ${edo}, ${value.toFixed(3)} cents` : `${value.toFixed(3)} cents`}
   onpointerdown={onDown}
   onpointermove={onMove}
   onpointerup={onUp}
@@ -1019,6 +1090,6 @@
   {/if}
   {#if zoomed}
     <span class="mono">{view.lo.toFixed(2)}¢ to {view.hi.toFixed(2)}¢</span>
-    <button class="btn text-xs" style="padding: 1px 8px" onclick={wholePeriod}>Whole period</button>
+    <button class="btn text-xs" style="padding: 1px 8px" onclick={wholePeriod}>{periods > 1 ? "Whole octave" : "Whole period"}</button>
   {/if}
 </div>

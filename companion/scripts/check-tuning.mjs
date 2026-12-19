@@ -362,9 +362,16 @@ section("7. validation: what a tuning may be, and the scales it gives");
     [{ ...edoTuning(31), depth: 2.5 }, "a fractional depth"],
     [{ ...edoTuning(31), period: { kind: "ratio", ratio: 9 } }, "a 9/1 period"],
     [{ ...edoTuning(31), period: { kind: "division", parts: 1 } }, "1\\1 of the octave"],
+    [{ ...edoTuning(31), period: { kind: "division", parts: 11 } }, "1\\11 of the octave"],
     [{ period: { kind: "ratio", ratio: 3 }, generator: { kind: "cents", cents: 1902 }, depth: 4 }, "a generator wider than 3/1"],
   ];
   for (const [t, what] of bad) ok(tuningError(t) !== null, `${what} is rejected`);
+  // The EDO tab cuts the octave into up to 10 periods: 30-EDO's 10 × 3 steps.
+  for (const parts of [8, 9, 10]) {
+    const t = { period: { kind: "division", parts }, generator: { kind: "edo", steps: 1, edo: 3 }, depth: 2 };
+    ok(tuningError(t) === null && PERIODS.some((p) => p.kind === "division" && p.parts === parts),
+       `1\\${parts} of the octave is accepted and offered`);
+  }
 
   // Every period on offer, at every depth to the halt, lays out and is sent.
   for (const period of PERIODS) {
